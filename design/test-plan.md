@@ -126,6 +126,8 @@ T1 watchdog 默认10s，T2 120s，T3由外层job限制；可按工具链调整�
 
 M3/M4/M5 原语与候选用例已实现；平台通过范围以各 milestone 的实际证据为准。提交门/DrainNotifyRace/部分构造失败交错在独立 `magpie_test_support` 中启用；production `magpie` 不编译测试 hooks。DeathTest 独立进程运行，TSan 不构建该 suite。
 
+`ShardPool` fast 用例验证固定线程身份、变化的参与数、跨调用线程重复使用槽、浮点初始化可见性、Linux 单核亲和性回读、创建与初始化失败回收，以及关闭与活动轮次重叠。创建失败复用 `WorkerThread::start` 的 `before_worker_create` 测试钩子。生产库的 allocation 测试替换常规和对齐的 C++ 分配入口，在运行轮次期间计数。独立消费者同时验证静态与共享库链接。涉及 liveness 的并发用例由进程 watchdog 输出状态并强制退出。
+
 M5 任务推进回归在批处理返回前暂停领取者，关闭后让另一 worker 完成窃取探测，验证独占执行项没有再次被认领；分别覆盖 global 和 victim 来源。剩余项通知回归强制“全局票据已认领、本地尚未发布→另一 worker 最后探测/注册→迁移发布”，在领取者执行项被外部 latch 占用时要求其余任务完成。全批再发布和遗漏剩余项通知的临时变异必须被拒绝；负例只存在验证归档，不进入生产。
 
 R1/R2必须精确强制审核反例顺序。R3/R4在本地容量16/1024、全局滿、有限子任务递归下验证旧项仍保留、新项执行和pending守恒，不再依赖overflow缓冲。

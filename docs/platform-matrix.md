@@ -13,6 +13,7 @@
 
 - M1 Linux worker 创建使用 `pthread_create` trampoline 和 stack 属性；非零 stack 小于 `PTHREAD_STACK_MIN` 或 attr 设置失败时 warning 并使用默认栈。`pin_to_cores` 按允许逻辑 CPU 轮转，并在线程创建成功后 best-effort 调用 `pthread_setaffinity_np`；失败时 worker 保持不绑核，不使线程创建失败。未实现物理核拓扑优先。
 - M1 generic backend 使用 `std::thread` 与 `std::condition_variable`；它记录并忽略 `worker_stack_size` 和 `pin_to_cores`。macOS 本机实际运行该 backend。
+- `ShardPool` 共用线程创建后端。Linux 的显式 CPU 列表要求成功应用并回读单核掩码，generic 后端拒绝显式列表。[同步分片池验证记录](milestones/AetherMind-shard-pool.md)
 - 默认 CV 模式继续采用关闭期停车。M5 EventCount 已实现 Linux futex 与 generic 每槽 CV，2026-11-05 起关停可停车，pending/gate 最终通知与完整退出检查的验证见 M6-review-fixes。Linux worker/futex 源码存在不等于原生验收通过。
 - `MAGPIE_CACHE_LINE` 是唯一缓存行构建配置名，默认 64；CMake 对 16–4096 范围和 2 的幂进行校验。实际硬件 destructive-interference size 是后续测量/平台信息，当前默认值不是性能验收结论。
 

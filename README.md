@@ -38,6 +38,8 @@ python3 scripts/run_ctest.py --build-dir build/release --mode soak
 
 API 示例、拒绝策略、future 异常、同步关闭禁令、统计口径和 M1 限制见 [`docs/thread-pool.md`](docs/thread-pool.md)。
 
+面向 AetherMind RunTiles 的 [`ShardPool`](docs/shard-pool.md) 提供无分配同步派发、固定分片线程、Linux 严格绑核和 worker 初始化就绪确认。
+
 三个开发 preset 显式构建单独的 `magpie_test_support`，仅该静态测试库包含确定性交错 hooks；生产目标 `magpie` 始终不编译或导出测试 hook ABI。生产构建使用 `-DBUILD_TESTING=OFF -DMAGPIE_ENABLE_TEST_HOOKS=OFF`。测试构建中的提交门、drain 归零和构造回滚交错测试由 `MAGPIE_ENABLE_TEST_HOOKS=ON` 启用。
 
 ## 验证环境边界

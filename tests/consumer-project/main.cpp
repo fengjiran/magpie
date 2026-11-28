@@ -1,7 +1,9 @@
 #include <magpie/build_config.hpp>
 #include <magpie/build_info.hpp>
+#include <magpie/shard_pool.hpp>
 #include <magpie/thread_pool.hpp>
 
+#include <array>
 #include <cstring>
 
 int main() {
@@ -31,5 +33,18 @@ int main() {
     pool.submit([] {});
     pool.drain();
     pool.shutdown();
-    return result.get() == 7 ? 0 : 2;
+    if (result.get() != 7) {
+        return 2;
+    }
+
+    magpie::ShardPool shards({.worker_count = 1});
+    std::array<int, 2> output{};
+    const struct Round {
+        std::array<int, 2>& output;
+    } context{output};
+    const auto round = shards.run_shards(2, [](const void* opaque, std::size_t shard) noexcept {
+        static_cast<const Round*>(opaque)->output[shard] = 7;
+    }, &context);
+    shards.shutdown();
+    return round == magpie::ShardRunResult::Completed && output == std::array{7, 7} ? 0 : 3;
 }

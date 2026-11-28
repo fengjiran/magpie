@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
 #include <system_error>
 
 #if defined(__linux__)
@@ -27,6 +28,13 @@ void* WorkerThread::pthread_trampoline(void* argument) noexcept {
 
 void WorkerThread::start(Entry entry, void* argument, std::size_t stack_size,
                          bool pin_to_cores, std::size_t worker_index) {
+#if defined(MAGPIE_ENABLE_TEST_HOOKS)
+    const int injected_error = test_worker_create_error(worker_index);
+    if (injected_error != 0) {
+        throw std::system_error(injected_error, std::generic_category(),
+                                "injected worker creation failure");
+    }
+#endif
 #if defined(__linux__)
     pthread_attr_t attributes;
     pthread_attr_t* attributes_ptr = nullptr;
@@ -135,6 +143,58 @@ void WorkerThread::join() noexcept {
             std::terminate();
         }
     }
+#endif
+}
+
+void WorkerThread::validate_strict_cpus(std::span<const int> cpus) {
+#if defined(__linux__)
+    cpu_set_t seen;
+    CPU_ZERO(&seen);
+    for (const int cpu : cpus) {
+        if (cpu < 0 || cpu >= CPU_SETSIZE || CPU_ISSET(cpu, &seen)) {
+            throw std::invalid_argument("worker CPUs must be distinct IDs in [0, CPU_SETSIZE)");
+        }
+        CPU_SET(cpu, &seen);
+    }
+#else
+    if (!cpus.empty()) {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
+                                "strict worker affinity");
+    }
+#endif
+}
+
+void WorkerThread::bind_current_cpu(int cpu) {
+#if defined(__linux__)
+    cpu_set_t expected;
+    CPU_ZERO(&expected);
+    CPU_SET(cpu, &expected);
+    const int status = pthread_setaffinity_np(pthread_self(), sizeof(expected), &expected);
+    if (status != 0) {
+        throw std::system_error(status, std::generic_category(), "pthread_setaffinity_np");
+    }
+#else
+    (void)cpu;
+    throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
+                            "strict worker affinity");
+#endif
+}
+
+void WorkerThread::verify_current_cpu(int cpu) {
+#if defined(__linux__)
+    cpu_set_t actual;
+    CPU_ZERO(&actual);
+    const int status = pthread_getaffinity_np(pthread_self(), sizeof(actual), &actual);
+    if (status != 0) {
+        throw std::system_error(status, std::generic_category(), "pthread_getaffinity_np");
+    }
+    if (CPU_COUNT(&actual) != 1 || !CPU_ISSET(cpu, &actual)) {
+        throw std::runtime_error("worker affinity differs from the requested CPU");
+    }
+#else
+    (void)cpu;
+    throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
+                            "strict worker affinity");
 #endif
 }
 

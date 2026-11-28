@@ -760,6 +760,14 @@ generic 后端用 std::thread，非零 stack_size warning 忽略。std::thread �
 
 默认不强制绑核；hardware_concurrency 是 worker 数量提示，不等于容器 quota。M1 的 `pin_to_cores` 在 Linux 只按进程允许集合中的逻辑 CPU 轮转，不检查物理核拓扑；affinity 查询或线程创建后的 `pthread_setaffinity_np` 失败时记录 warning 并保持不绑核。generic backend 记录 warning 并忽略 pinning。物理核优先、SMT 和超订诊断属于后续有硬件依据的演进；NUMA 仅预留 victim selector 切面。
 
+### 12.4 同步分片池
+
+`ShardPool` 复用线程创建、栈属性、join 和嵌套 `ExecutionFrame`，调度使用每 worker 独享且缓存行对齐的预分配槽。构造按下标启动 worker 并 acquire 等待其就绪。Linux 严格亲和配置在 worker 自身执行，单核掩码回读与初始化回调成功后才发布就绪。启动失败沿所有槽的终止值路径唤醒已启动 worker，join 后重抛。[公开契约](../docs/shard-pool.md)
+
+一轮先通过原子状态 CAS 获得槽的独占使用权。调用线程写入描述，经 `published` release 发布，再 `notify_one` 对应槽。worker 以 acquire 观察发布，运行分片并经 `completed` release 发布完成。调用线程以 acquire 等待完整的活动槽集合，随后 release 清除 running 位。不同调用线程之间由下一轮的 acquire CAS 传递前一轮观察到的完成与槽访问顺序。
+
+任务代数在每个槽独立交替取 0 和 1，空闲初始值为 0。调用线程在再次发布前必须观察上一次完成，worker 在发布完成前必须观察本次任务。因此任一等待者获得进展前都无法跳过两次变化。长期未选中的槽保持原代数，重新入选时从该槽自己的上一代翻转。终止值为 2，只在无活动轮次后写入且保持不变。关闭先原子设置永久 stopping 位，若原状态含 running 则等待其清除，随后发布终止值并 join。C++20 atomic wait 用于所有值等待，本协议使用各自的原子对象承载发布与完成。[C++ 原子等待与通知条款](https://eel.is/c++draft/atomics.wait)
+
 ## 13. 可观测性
 
 Stats 字段：

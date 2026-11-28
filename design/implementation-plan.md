@@ -7,6 +7,8 @@
 
 2026-10-04：M1–M3 审核中的 async ownership/type-contract 和 smoke 资格问题已修复；修复后 mutex 开发冻结与同日 replay 已完成，证据见 [审核修复记录](../docs/milestones/M1-M3-review-fixes.md)。旧冻结及性能数据作为历史证据保留，正式平台门禁仍待关闭。
 
+2026-11-29：AetherMind 0.3 的同步分片池作为独立入口交付。实现、平台证据和下游验收范围见 [同步分片池验证记录](../docs/milestones/AetherMind-shard-pool.md)。
+
 ## 1. 实施目标与顺序
 
 推荐先完成可独立交付的 mutex 基线，再依次替换队列、本地调度和停车机制。每次替换只改变一个主要机制，保留上一版 binary 和结果，使 correctness 回归及性能变化可以归因。

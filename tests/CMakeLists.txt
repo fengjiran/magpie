@@ -99,6 +99,29 @@ endif()
 magpie_apply_project_defaults(magpie_pool_tests)
 add_test(NAME magpie_pool_tests COMMAND magpie_pool_tests)
 set_tests_properties(magpie_pool_tests PROPERTIES LABELS fast TIMEOUT 20)
+
+magpie_add_test_suite(magpie_shard_pool_tests fast unit/shard_pool_test.cpp)
+if(MAGPIE_ENABLE_TEST_HOOKS)
+    # The rollback case uses the shared worker creation failure seam. Select a
+    # single Magpie library to keep both pool implementations and their TLS common.
+    set_property(TARGET magpie_shard_pool_tests PROPERTY LINK_LIBRARIES
+        magpie_test_support GTest::gtest_main magpie_sanitizers)
+    target_compile_definitions(magpie_shard_pool_tests PRIVATE MAGPIE_ENABLE_TEST_HOOKS=1)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(magpie_shard_pool_tests PRIVATE _GNU_SOURCE=1)
+endif()
+set_tests_properties(magpie_shard_pool_tests PROPERTIES TIMEOUT 20)
+
+# Clang TSan provides its own strong new/delete definitions.
+if(NOT MAGPIE_SANITIZER STREQUAL "thread")
+    add_executable(magpie_shard_allocation_test consumer/shard_allocation.cpp)
+    target_link_libraries(magpie_shard_allocation_test PRIVATE magpie::magpie)
+    magpie_apply_project_defaults(magpie_shard_allocation_test)
+    add_test(NAME magpie.shard-allocation COMMAND magpie_shard_allocation_test)
+    set_tests_properties(magpie.shard-allocation PROPERTIES LABELS fast TIMEOUT 20)
+endif()
+
 magpie_add_test_suite(magpie_pool_stress_tests stress
     unit/pool_stress_test.cpp
 )

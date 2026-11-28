@@ -1,6 +1,8 @@
 #include "magpie/build_config.hpp"
 #include "magpie/thread_pool.hpp"
 
+#include "execution_scope.hpp"
+
 #include "worker_thread.hpp"
 #if defined(MAGPIE_USE_EVENT_COUNT)
 #include "event_count.hpp"
@@ -93,12 +95,9 @@ namespace magpie {
         };
 #endif
 
-        struct ExecutionFrame {
-            const ThreadPool *pool;
-            ExecutionFrame *previous;
-        };
-
-        thread_local ExecutionFrame *current_execution_frame = nullptr;
+        using detail::executing_pool;
+        using detail::ExecutionScope;
+        using detail::require_external_control;
 
         struct OwnerFrame {
             const ThreadPool *pool;
@@ -107,23 +106,6 @@ namespace magpie {
         };
 
         thread_local OwnerFrame *current_owner_frame = nullptr;
-
-        class ExecutionScope final {
-        public:
-            explicit ExecutionScope(const ThreadPool *pool) noexcept
-                : frame_{pool, current_execution_frame} {
-                current_execution_frame = &frame_;
-            }
-
-            ~ExecutionScope() noexcept { current_execution_frame = frame_.previous; }
-
-            ExecutionScope(const ExecutionScope &) = delete;
-
-            ExecutionScope &operator=(const ExecutionScope &) = delete;
-
-        private:
-            ExecutionFrame frame_;
-        };
 
         class OwnerScope final {
         public:
@@ -141,21 +123,6 @@ namespace magpie {
         private:
             OwnerFrame frame_;
         };
-
-        [[nodiscard]] bool executing_pool(const ThreadPool *pool) noexcept {
-            for (auto *frame = current_execution_frame; frame != nullptr; frame = frame->previous) {
-                if (frame->pool == pool) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void require_external_control(const ThreadPool *pool) {
-            if (executing_pool(pool)) {
-                throw std::logic_error("synchronous pool control inside its execution context");
-            }
-        }
 
         [[nodiscard]] std::size_t normalize_capacity(std::size_t requested,
                                                      std::size_t slot_bytes) {
@@ -207,18 +174,9 @@ namespace magpie {
             }
         }
 
-        [[nodiscard]] int test_worker_create_error(std::size_t index) noexcept {
-            const auto *hooks = test_hooks.load(std::memory_order_acquire);
-            if (hooks != nullptr && hooks->before_worker_create != nullptr) {
-                return hooks->before_worker_create(index, hooks->context);
-            }
-            return 0;
-        }
 #define MAGPIE_TEST_HOOK(point, index) test_hook(HookPoint::point, index)
-#define MAGPIE_TEST_WORKER_CREATE_ERROR(index) test_worker_create_error(index)
 #else
 #define MAGPIE_TEST_HOOK(point, index) ((void)0)
-#define MAGPIE_TEST_WORKER_CREATE_ERROR(index) 0
 #endif
     } // namespace
 
@@ -369,11 +327,6 @@ namespace magpie {
             try {
                 for (std::size_t i = 0; i < worker_total; ++i) {
                     MAGPIE_TEST_HOOK(BeforeWorkerCreate, i);
-                    const int injected_error = MAGPIE_TEST_WORKER_CREATE_ERROR(i);
-                    if (injected_error != 0) {
-                        throw std::system_error(injected_error, std::generic_category(),
-                                                "injected worker creation failure");
-                    }
                     workers[i]->thread.start(&Impl::worker_entry, workers[i].get(),
                                              options.worker_stack_size, options.pin_to_cores, i);
                 }
@@ -1177,6 +1130,14 @@ namespace magpie {
     namespace detail {
         void install_pool_test_hooks(const PoolTestHooks *hooks) noexcept {
             test_hooks.store(hooks, std::memory_order_release);
+        }
+
+        int test_worker_create_error(std::size_t index) noexcept {
+            const auto *hooks = test_hooks.load(std::memory_order_acquire);
+            if (hooks != nullptr && hooks->before_worker_create != nullptr) {
+                return hooks->before_worker_create(index, hooks->context);
+            }
+            return 0;
         }
     } // namespace detail
 #endif
