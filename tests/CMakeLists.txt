@@ -39,10 +39,7 @@ foreach(_linkage IN ITEMS static shared)
     else()
         set(_shared_option OFF)
     endif()
-    add_test(
-        NAME magpie.consumer-project.${_linkage}
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/consumer-project/build_consumer.py"
+    set(_consumer_args
             --consumer-source "${CMAKE_CURRENT_SOURCE_DIR}/consumer-project"
             --magpie-source "${PROJECT_SOURCE_DIR}"
             --binary-dir "${PROJECT_BINARY_DIR}/consumer-project-${_linkage}"
@@ -57,7 +54,13 @@ foreach(_linkage IN ITEMS static shared)
             --parking-backend "${MAGPIE_PARKING_BACKEND}"
             --eventcount-backend "${MAGPIE_EVENTCOUNT_BACKEND}"
     )
-    set_tests_properties(magpie.consumer-project.${_linkage} PROPERTIES LABELS fast TIMEOUT 300)
+    set(_consumer_runner "${CMAKE_CURRENT_SOURCE_DIR}/consumer-project/build_consumer.py")
+    add_test(NAME magpie.consumer-project.${_linkage}
+        COMMAND "${Python3_EXECUTABLE}" "${_consumer_runner}" ${_consumer_args})
+    add_test(NAME magpie.installed-consumer.${_linkage}
+        COMMAND "${Python3_EXECUTABLE}" "${_consumer_runner}" ${_consumer_args} --installed)
+    set_tests_properties(magpie.consumer-project.${_linkage} magpie.installed-consumer.${_linkage}
+        PROPERTIES LABELS fast TIMEOUT 300)
 endforeach()
 
 add_executable(magpie_unit_tests unit/test_build_info.cpp)
@@ -125,6 +128,14 @@ endif()
 magpie_add_test_suite(magpie_pool_stress_tests stress
     unit/pool_stress_test.cpp
 )
+magpie_add_test_suite(magpie_pool_soak_tests soak unit/pool_soak_test.cpp)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    magpie_add_test_suite(magpie_worker_budget_tests fast unit/worker_budget_test.cpp
+        ../src/worker_budget.cpp)
+    target_compile_definitions(magpie_worker_budget_tests PRIVATE _GNU_SOURCE=1)
+    set_tests_properties(magpie_worker_budget_tests PROPERTIES TIMEOUT 20)
+endif()
 
 if(NOT MAGPIE_SANITIZER STREQUAL "thread")
     magpie_add_test_suite(magpie_pool_death_tests fast

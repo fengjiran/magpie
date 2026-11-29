@@ -12,14 +12,15 @@
 #ifndef ROUNDS
 #define ROUNDS 1
 #endif
-static atomic_int epoch, waiters, stop, gate, pending;
+enum { CLOSED = 8 };
+static atomic_int epoch, waiters, gate, pending;
 static atomic_int word[2], parked[2];
 static int registered[2];
 static pthread_mutex_t drain_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t kernel_lock[2] = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER};
 
 static int can_exit(void) {
-    return atomic_load(&stop) && atomic_load(&gate) == 0 &&
+    return atomic_load(&gate) == CLOSED &&
         atomic_load_explicit(&pending, memory_order_acquire) == 0;
 }
 static void leave(unsigned i) {
@@ -54,7 +55,7 @@ static void* worker(void* arg) {
         if (can_exit()) { leave(i); continue; }
 #endif
         /* The final queue scan has no task. Pending can be an executing task,
-         * and a rejected capture can hold the gate with pending == 0. */
+         * and an admitted submitter can still be returning after pending == 0. */
         if (atomic_load(&epoch) != key) { leave(i); continue; }
         pthread_mutex_lock(&kernel_lock[i]);
         int suspend = round == ROUNDS - 1 && atomic_load(&word[i]) == 1;
@@ -70,7 +71,7 @@ static void finish_pending(void) {
     int old = atomic_fetch_sub_explicit(&pending, 1, memory_order_acq_rel);
     if (old == 1) {
         pthread_mutex_lock(&drain_lock);
-        int stopping = atomic_load(&stop);
+        int stopping = atomic_load(&gate) & CLOSED;
         pthread_mutex_unlock(&drain_lock);
 #ifndef OMIT_PENDING_NOTIFY
         if (stopping) notify_all();
@@ -82,7 +83,7 @@ static void finish_gate(void) {
 #ifndef PENDING_ONLY
     int old = atomic_fetch_sub(&gate, 1);
 #ifndef OMIT_GATE_NOTIFY
-    if (old == 1 && atomic_load(&stop)) notify_all();
+    if (old == (CLOSED | 1)) notify_all();
 #endif
 #endif
 }
@@ -100,7 +101,7 @@ static void* shutdown_thread(void* unused) {
 #ifndef OMIT_STOP_MUTEX
     pthread_mutex_lock(&drain_lock);
 #endif
-    atomic_store(&stop, 1);
+    atomic_fetch_or(&gate, CLOSED);
 #ifndef OMIT_STOP_MUTEX
     pthread_mutex_unlock(&drain_lock);
 #endif
@@ -109,11 +110,11 @@ static void* shutdown_thread(void* unused) {
 }
 int main(void) {
 #ifdef ALREADY_STOPPED
-    atomic_init(&stop, 1);
+    atomic_init(&gate, CLOSED);
     atomic_init(&epoch, 1); /* Initial stop notification predates registration. */
 #endif
 #ifndef PENDING_ONLY
-    atomic_init(&gate, 1);
+    atomic_fetch_add(&gate, 1);
 #endif
 #ifndef GATE_ONLY
     atomic_init(&pending, 1);

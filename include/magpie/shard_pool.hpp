@@ -40,7 +40,7 @@ public:
     [[nodiscard]] ShardRunResult run_shards(std::size_t participants, Callback callback,
                                            const void* context) noexcept;
     // Closes admission, waits for any admitted round, and joins every worker.
-    // Calling from this pool's callback throws std::logic_error.
+    // Calling from this pool's callback or worker teardown throws std::logic_error.
     void shutdown();
     [[nodiscard]] std::size_t worker_count() const noexcept;
 

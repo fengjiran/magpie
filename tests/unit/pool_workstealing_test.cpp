@@ -144,6 +144,53 @@ TEST(WorkStealing, BulkReceiveCapacityBound) {
     EXPECT_EQ(state.largest_batch.load(),
               std::min<unsigned>(MAGPIE_BULK_LIMIT, 16U));
 }
+
+TEST(WorkStealing, GlobalTaskRunsDuringLocalContinuationChain) {
+    if (!MAGPIE_ENABLE_WORK_STEALING)
+        GTEST_SKIP();
+    constexpr unsigned chain_length = 128;
+    std::atomic<unsigned> steps{0}, local_tail{0}, global_tail{0};
+    const magpie::test::Watchdog watchdog([&] {
+        std::fprintf(stderr, "local steps=%u local tail=%u global tail=%u\n",
+                     steps.load(), local_tail.load(), global_tail.load());
+    });
+    magpie::ThreadPool pool(opts());
+    const struct Chain {
+        magpie::ThreadPool& pool;
+        std::atomic<unsigned>& steps;
+
+        void run() const {
+            if (++steps < chain_length) {
+                pool.submit([this] { run(); });
+            }
+        }
+    } chain{pool, steps};
+    std::latch root_running{1}, release_root{1};
+    pool.submit([&] {
+        root_running.count_down();
+        release_root.wait();
+        // Both the older local entry and the continuation occupy the deque
+        // when the fairness probe encounters a full global queue.
+        pool.submit([&] { ++local_tail; });
+        pool.submit([&] { chain.run(); });
+    });
+    root_running.wait();
+    auto observed_steps = pool.submit_async([&] { return steps.load(); });
+    for (unsigned i = 0; i < 15; ++i) {
+        pool.submit([&] { ++global_tail; });
+    }
+    release_root.count_down();
+    EXPECT_EQ(observed_steps.get(), 32U);
+    pool.drain();
+    EXPECT_EQ(steps.load(), chain_length);
+    EXPECT_EQ(local_tail.load(), 1U);
+    EXPECT_EQ(global_tail.load(), 15U);
+    const auto stats = pool.stats();
+    EXPECT_EQ(stats.pending, 0U);
+    EXPECT_EQ(stats.submitted, stats.completed);
+    EXPECT_EQ(stats.rejected, 0U);
+}
+
 TEST(WorkStealing, LocalFullForwardsOnlyIncomingTask) {
     if (!MAGPIE_ENABLE_WORK_STEALING)
         GTEST_SKIP();

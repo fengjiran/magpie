@@ -21,17 +21,19 @@ python3 scripts/run_ctest.py --build-dir build/release-workstealing --mode stres
 
 ## 获取与停车
 
-worker 先 local pop，再全局 bulk（至多 `min(32, local_capacity)`），再随机选择一个 victim 逐项 steal（至多 `min(64, local_capacity)`）。接收只发生在 owner pop 返回空后；每个非空批保留第一项作为当前执行项，其余项逆序入本地，完成发布后才执行保留项。保留项不再暴露给 thief，避免只有迁移而没有执行；其他项的开始/完成顺序仍受竞争影响。
+worker 通常先 local pop，再全局 bulk（至多 `min(32, local_capacity)`），再随机选择一个 victim 逐项 steal（至多 `min(64, local_capacity)`）。连续领取 32 个本地任务后，下一次探测优先尝试从全局领一项并重置计数。成功时直接执行该项，保留原有本地任务，失败时继续普通探测。这里限制的是全局探测间隔，任务耗时和并发争用仍影响实际等待。
 
-常态探测不持停车 mutex。准备等待时取得 CV mutex，重新探测本地/全局，并按预分配随机 permutation 完整探测所有其他 workers，再判断退出或 wait。全部 WorkerCtx、deque、victim 列表和批 buffer 在任何线程启动前构造，地址稳定；构造失败沿用 stopping→通知→join→重抛。
+批接收只在 owner pop 返回空后进行。每个非空批保留第一项作为当前执行项，其余项逆序入本地，完成发布后才执行保留项。保留项独占，避免只有迁移而没有执行。其他项的开始和完成顺序受竞争影响。
 
-CV 模式每次成功本地发布与批剩余项发布后补通知，通知持同一个停车 mutex，与最后探测→wait 配对。只有一个保留执行项时没有再次发布。关闭继续按 stopping→提交门→pending 裁决；不把 approximate depth 或正在执行作为免通知依据。M5 模式在注销当前 WaitSlot 后补通知，不能把 CV 验证称为 futex 验证。
+常态探测不持停车 mutex。准备等待时取得 CV mutex，重新探测本地和全局，从随机起点沿跳过自身的 worker 索引环探测所有其他 worker，再决定退出或 wait。全部 WorkerCtx、deque 和批 buffer 在启动线程前构造，地址稳定。构造失败时发布停止、通知、join，再重抛。
+
+CV 模式每次成功本地发布与批剩余项发布后补通知，通知持同一个停车 mutex，与最后探测→wait 配对。只有一个保留执行项时没有再次发布。关闭时先检查提交门的停止位及在途数，再检查 pending。M5 模式在注销当前 WaitSlot 后补通知。
 
 ## 成本与验证边界
 
 保留 release 发布、pop/steal 两侧 SC fence 和成功/失败均 SC 的 CAS；有符号64位索引不回绕，索引上限与非法配置分别 fail-fast/抛异常。`0≤bottom−top≤capacity` 只在受控稳定边界核对，任意两次独立 load 不是一致快照。
 
-本地路径仍分配 Task 包装，更新 gate/pending/submitted，并取通知 mutex；批领取/迁移可能在队列间暂存已认领指针。新增每 worker 本地槽、64项批 buffer 和 `worker_count−1` 个 victim 索引，victim 列表总空间为 O(worker_count²)。这不是全池 lock-free 或零共享/零分配的承诺。
+本地路径仍分配 Task 包装，更新 gate、pending、submitted，并在 CV 模式获取通知 mutex。每 worker 使用本地队列槽、批 buffer 和常数大小的 victim 游标状态。完整扫描最多尝试 `worker_count−1` 个 victim，CV 模式的最后扫描仍在停车锁内。
 
 `stolen` 统计成功单元素窃取次数，同一任务再次迁移可以多次计入；`local_spills` 统计本地 try_push 失败后的转投尝试，不是丢弃数。原有 completed/worker_completed/inline_completed、pending、异常、future 和生命周期 guard 语义继续适用。
 

@@ -41,6 +41,7 @@ enum class PoolTestHookPoint {
     EventAfterBackendReturn,
     CvAfterProbeBeforeParkLock,
     ShutdownBeforeGateWait,
+    BeforeSubmitLeavesGate,
 };
 
 struct PoolTestHooks {

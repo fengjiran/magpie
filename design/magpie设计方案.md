@@ -1,6 +1,6 @@
 # magpie 设计方案
 
-> 修订：2026-11-05。状态：**默认 mutex/global/CV；M5 原有 Linux futex 门禁已完成；M6 进行中，gate 2/7 开放、gate 4 本轮低载精确 p99 未通过。本轮恢复 CV 最后完整扫描，EventCount 新增关停停车及最终归零通知，验证见 M6 记录。**
+> 修订于 2026-11-29。默认 mutex/global/CV。M5 原有 Linux futex 门禁已完成。M6 的 gate 2/7 开放，最近正式低载精确 p99 未通过 gate 4。本轮修复准入关闭、worker 退出清理控制和全局队列进度，证据见 [M6 审核修复](../docs/milestones/M6-audit-fixes-2026-11-29.md)。
 > [审核报告](review-2026-10-03.md) 保留旧版反例；[修复对照](review-fixes-2026-10-03.md) 记录逐项处置。旧版批量 CAS、overflow 与共享 futex 字协议全部撤回。
 
 ## 1. 文档目的与约束
@@ -51,7 +51,7 @@ magpie 是固定 worker 数的通用 C++20 工作窃取线程池，主要服务 
 
 **M1 当前实现边界：**调度只经过固定容量的全局 mutex ring，worker 按 FIFO 取任务；owner TLS 仅用于识别 worker 内满队列提交，并强制 inline fallback。M1 不创建本地 deque、MPMC queue 或 EventCount。worker 等待谓词由 queue mutex 保护的 condition_variable 握手；关闭中 worker 仍可停车等待 pending/gate 归零，不采用 M5 的每 worker WaitSlot/EventCount 注册协议。`DiscardOldest` 在同一个 queue mutex 临界区删除当前可取得的全局头并发布新任务；被移除 Task 在解锁并通知后销毁，因此其 capture destructor 不在队列锁内运行。该 mutex 基线避免 MPMC 中的 reservation retry 窗口，之后替换队列时仍须保留公共所有权和计数协议。
 
-**当前候选边界：**M4 使用 local→global bulk→随机 victim 重复单项 steal，最后持 CV mutex 完整扫描再等待。M5 显式选择 EventCount，默认 1024 次 cpu_relax、8 次 yield 后注册/完整扫描；generic/futex 原有门禁见 M5。本轮允许关停期等待，注册后复查完整退出谓词，pending/gate 最终归零各自通知。默认仍为 mutex/global/CV。见 [工作窃取说明](../docs/work-stealing.md) 和 [EventCount 说明](../docs/event-count.md)。
+**当前候选边界。** M4 通常按 local→global bulk→随机 victim 重复单项 steal 探测，连续领取 32 个本地任务后优先尝试单项全局领取。CV 路径最后持停车 mutex 完整扫描再等待。M5 显式选择 EventCount，默认 1024 次 cpu_relax、8 次 yield 后注册并完整扫描。关停期可继续等待，注册后复查完整退出谓词，pending 和 gate 最终归零各自通知。默认仍为 mutex/global/CV。[工作窃取说明](../docs/work-stealing.md) · [EventCount 说明](../docs/event-count.md)
 
 旧 spill_lowest_half、overflow 缓冲、take_overflow、drain_spill_overflow 已删除。固定容量约束由 try_push 返回值表达，没有半批认领后的暂存或失败分区循环。
 
@@ -60,6 +60,8 @@ magpie 是固定 worker 数的通用 C++20 工作窃取线程池，主要服务 
 ### 5.1 获取顺序
 
 本地 pop → 全局 dequeue_bulk → 随机 victim 重复单项 steal → spin → yield → 注册后全 victim 最后探测 → 阻塞。
+
+连续领取 32 个本地任务后，下一次探测先尝试全局 `dequeue` 一项并重置计数。本地 pop 为空时也重置计数，再走现有全局取批。预算属于 owner 的选择顺序，约束持续本地负载下的全局探测频率。任务耗时、MPMC 弱 try 和竞争仍影响全局任务的等待时间。
 
 池层窃取一轮最多 STEAL_CAP 个任务，每个任务有独立 CAS；第一次 steal 失败即停止。接收端必须有足够空间。非 owner 只能 steal，不能向 victim push。
 
@@ -73,15 +75,14 @@ magpie 是固定 worker 数的通用 C++20 工作窃取线程池，主要服务 
 
 ### 5.3 worker 骨架
 
-以下取得函数只搬指针，不执行用户代码。full_scan 随机排列全部其他 worker，无单独 victim 数上限，首个认领成功即返回。
+以下取得函数只搬指针，不执行用户代码。full_scan 从随机起点遍历跳过 owner 的索引环，穷尽其余 worker 或在首个认领成功后返回。每 worker 只保留常数大小的遍历状态。
 
 ~~~cpp
 // design-fragment: worker-loop
 void ThreadPool::worker_loop(WorkerCtx& ctx) {
     WorkerOwnerScope owner_scope(this, &ctx); // owner 身份与任务执行上下文分离
     for (;;) {
-        if (stopping_.load(std::memory_order_seq_cst) &&
-            in_flight_submitters_.load(std::memory_order_seq_cst) == 0 &&
+        if (gate_state_.load(std::memory_order_seq_cst) == kGateClosed &&
             pending_.load(std::memory_order_acquire) == 0) return;
 
         if (Task* t = acquire_ready(ctx)) { run_one(&ctx, t); continue; }
@@ -95,8 +96,7 @@ Task* ThreadPool::block_on_eventcount(WorkerCtx& ctx) {
     const auto key = evc_.prepare_wait();
     evc_.enter(ctx.index);
     // 最终通知可能已经完成，必须在注册后复查完整退出谓词。
-    if (stopping_.load(std::memory_order_seq_cst) &&
-        in_flight_submitters_.load(std::memory_order_seq_cst) == 0 &&
+    if (gate_state_.load(std::memory_order_seq_cst) == kGateClosed &&
         pending_.load(std::memory_order_acquire) == 0) {
         evc_.leave(ctx.index);
         return nullptr;
@@ -166,13 +166,14 @@ private:
 }
 
 enum class RejectionPolicy { CallerRuns, Abort, DiscardOldest };
-enum class QueueFullReason { QueueFull, ShuttingDown };
+enum class QueueFullReason { QueueFull, ShuttingDown, TaskLimit };
 
 class QueueFullError : public std::runtime_error {
 public:
     explicit QueueFullError(QueueFullReason r)
         : std::runtime_error(r == QueueFullReason::QueueFull
-                             ? "queue unavailable" : "pool is shutting down"),
+                             ? "queue unavailable" : r == QueueFullReason::TaskLimit
+                             ? "pool task limit reached" : "pool is shutting down"),
           reason(r) {}
     QueueFullReason reason;
 };
@@ -192,6 +193,7 @@ struct ThreadPoolOptions {
     bool pin_to_cores = false;
     std::size_t worker_stack_size = 0;
     std::function<void(std::exception_ptr)> exception_handler;
+    std::size_t max_pending_tasks = 0;
 };
 
 class ThreadPool {
@@ -205,14 +207,19 @@ public:
 
     template<TaskCallable F>
     void submit(F&& f) {
-        submit_task(new TaskImpl<std::decay_t<F>>(std::forward<F>(f)));
+        TaskReservation reservation(*this);
+        auto* task = new TaskImpl<std::decay_t<F>>(std::forward<F>(f));
+        reservation.transfer();
+        submit_task(task);
     }
 
     template<TaskCallable F>
     auto submit_async(F&& f)
         -> std::future<std::invoke_result_t<std::decay_t<F>&>> {
+        TaskReservation reservation(*this);
         auto task = std::make_unique<detail::AsyncTask<std::decay_t<F>>>(std::forward<F>(f));
         auto fut = task->get_future();
+        reservation.transfer();
         submit_task(task.release());
         return fut;
     }
@@ -228,14 +235,24 @@ public:
         std::uint64_t post_wake_hit=0, post_wake_empty=0;
         std::uint64_t pre_sleep_scan_hit=0, pre_sleep_scan_empty=0;
         std::uint64_t notify_scan_slots=0;
+        std::uint64_t rejected_queue_full=0, rejected_shutdown=0, rejected_task_limit=0;
+        std::uint64_t in_flight_submissions=0;
+        std::size_t task_slots_used=0;
+        bool stopping=false;
     };
     Stats stats() const;
 private:
+    class TaskReservation {
+    public:
+        explicit TaskReservation(ThreadPool&);
+        ~TaskReservation();
+        void transfer() noexcept;
+    };
     void submit_task(Task*);
 };
 ~~~
 
-头模板只构造 Task、抽取 future、移交非模板入口。AsyncTask 直接拥有 F，地址稳定且不可复制/移动；packaged_task 的 callback 只借用该 Task，不拥有 F。F 从提交参数构造一次，不要求额外移动能力；CopyOnly lvalue 可用，构造异常在进入提交门和修改 pending 前传播。unique_ptr 托管到非模板入口接管为止。
+头模板持有可选任务槽的 RAII 预留、构造 Task、抽取 future 并移交非模板入口。AsyncTask 直接拥有 F，地址稳定且不可复制或移动。packaged_task 的 callback 借用 Task。F 从提交参数构造一次，支持 CopyOnly lvalue。构造异常在进入提交门和修改 pending 前传播，并归还预留任务槽。
 
 future 共享状态可以比 Task 活得更久，但不能延长 F 的 lifetime。正常执行、丢弃和拒绝时，F 随 Task 在 ExecutionScope 中销毁，完成后才递减已预留 pending。返回结果本身的 lifetime 仍由 future/调用方管理。future callable 异常和 broken_promise 继续由 packaged_task 保存；不新增 has_future/deliver_exception 兜底。packaged_task 比 F 先销毁，未运行的任务先放弃共享状态，再销毁 F；future ready 仍不代表 capture 销毁完成。
 
@@ -245,11 +262,13 @@ submit 可以内联执行用户代码、分配内存并调用错误回调，不�
 
 shutdown 后直接抛 ShuttingDown，不使用拒绝策略。Abort 对队列当前不可入状态抛 QueueFull；该 reason 表示容量/槽位不可用，可能包含未释放 consumer 槽，不证明逻辑队列严格满。
 
+`max_pending_tasks > 0` 时用独立配额计数器，在包装 Task 之前检查停止位并按 acquire CAS 预留一个槽。槽满时抛 `TaskLimit`，包括本池 worker 提交。成功构造后由非模板 Task 生命周期接管槽，所有销毁路径在清理后 release 归还。构造失败由提交端 RAII 归还。该计数独立于 gate 与 pending，关停期间仍能清理尚未进入 gate 的包装。`max_pending_tasks == 0` 时提交路径不执行该计数器的原子 RMW。调用方仍负责等待所有成员调用结束再销毁池。
+
 DiscardOldest 删除当前全局头部可取得任务，最多 DISCARD_RETRY_LIMIT 次；取头失败或重试耗尽抛 QueueFull，不删除本地任务。被丢弃 submit_async 的 future 以 future_errc::broken_promise 就绪；显式 cancellation 异常需另立 shared-state 包装，不属于初版。
 
 ### 6.4 等待与执行上下文
 
-本池任务内不得阻塞等待本池 future（包括 get/wait/定时等待），也不得调用本池同步 shutdown/drain/析构。适用于 worker、外部 CallerRuns、内部 fallback、异常回调及池调用的 capture 析构。
+本池任务内不得阻塞等待本池 future（包括 get/wait/定时等待），也不得调用本池同步 shutdown/drain/析构。控制禁令覆盖 worker、外部 CallerRuns、内部 fallback、异常回调、池调用的 capture 析构及专属 worker 的线程局部对象析构。
 
 `exception_handler` 可并发地从多个 worker 和外部 CallerRuns 提交者调用；调用方必须保证其可变捕获状态线程安全。池不通过额外回调锁串行用户代码。池持有的 handler 在复制及销毁时处于 `ExecutionScope(this)`，并在其他 Impl 同步状态仍存活时销毁；外部 Options 副本的捕获对象仍由调用方管理。
 
@@ -265,6 +284,7 @@ struct ExecutionFrame {
     ExecutionFrame* previous;
 };
 inline thread_local ExecutionFrame* current_execution = nullptr;
+inline constinit thread_local const ThreadPool* current_worker_pool = nullptr;
 
 class ExecutionScope {
 public:
@@ -278,6 +298,7 @@ private:
 };
 
 inline bool executing_pool(const ThreadPool* pool) noexcept {
+    if (current_worker_pool == pool) return true;
     for (auto* f = current_execution; f; f = f->previous)
         if (f->pool == pool) return true;
     return false;
@@ -288,7 +309,7 @@ inline void require_external_control(const ThreadPool* pool) {
 }
 ~~~
 
-shutdown/drain 的首步调用 require_external_control(this)；析构首步检查 executing_pool(this)，true 则 terminate。禁止项以全部执行帧为准，包括跨池嵌套中尚未返回的外层任务。
+shutdown/drain 首先调用 require_external_control(this)，析构首先检查 executing_pool(this)。检查覆盖专属 worker 身份和全部嵌套执行帧。worker 身份在原生线程入口设置并保留到 TLS 清理，deque owner 权限仍使用有作用域的 owner TLS。
 
 ### 6.5 非目标 API
 
@@ -587,7 +608,7 @@ void ThreadPool::dec_pending() noexcept {
         {
             std::lock_guard<std::mutex> lk(drain_mtx_);
             drain_cv_.notify_all();
-            notify_workers = stopping_.load(std::memory_order_seq_cst);
+            notify_workers = (gate_state_.load(std::memory_order_seq_cst) & kGateClosed) != 0;
         }
         if (notify_workers) evc_.notify_all();
     }
@@ -607,7 +628,7 @@ ExecutionFrame 链随 RAII 压入/恢复，所有嵌套帧都参与 require_exte
 ### 8.4 提交准确顺序
 
 1. 获得输入 Task 的 RAII 托管。
-2. S0：in_flight_submitters SC++，再读 stopping SC；true 则记录拒绝、销毁并回退门，抛 ShuttingDown。Gate RAII 覆盖所有后续路径。
+2. S0：64 位提交门最高位表示停止，其余位为在途准入数。仅在停止位为零时用 SC CAS 递增低位计数。关闭后的尝试记录拒绝、销毁包装并抛 ShuttingDown。成功 CAS 后由 Gate RAII 持有在途计数，计数用尽时 fail-fast。
 3. S1：pending release++。
 4. 本池 owner：本地 try_push；false 记 local_spills 并尝试全局。成功发布后释放托管、submitted++、notify_one。两个队列均失败则 submitted++、rejected++、run_one 内联配平。
 5. 外部：全局 enqueue；成功后释放托管、submitted++、notify_one。
@@ -620,25 +641,25 @@ ExecutionFrame 链随 RAII 压入/恢复，所有嵌套帧都参与 require_exte
 
 ### 9.1 shutdown
 
-先 require_external_control（遍历本池执行帧，失败抛 logic_error），再按顺序：
+先由 require_external_control 检查 worker 身份和本池执行帧，失败抛 logic_error。通过检查后依次执行以下步骤。
 
-1. 持 drain_mtx 执行 stopping.store(true,SC)，与最终 pending 检查配对，再释放 drain 锁。CV 变体外层还持停车 mutex；完成线程不同时持 drain/停车锁，避免锁序环。
+1. 持 drain_mtx 用 SC `fetch_or` 设置永久停止位，与最终 pending 检查配对，再释放 drain 锁。CV 变体外层还持停车 mutex。完成线程释放 drain 锁后才获取停车锁。
 2. 立即 evc.notify_all()，唤醒已有注册者重查关闭状态。
-3. 用 atomic wait 等待 in_flight_submitters.load(SC)==0；包括已过门 CallerRuns。停止后的最后离门先 notify_all 控制等待者，再广播 worker。wait 前的值复查覆盖归零通知已经完成的窗口；持续拒绝流仍无有界返回保证。
+3. 用 atomic wait 等待提交门只含停止位。已过门的 CallerRuns 也在等待集合内。停止后的最后离门先 notify_all 控制等待者，再广播 worker。关闭后计数单调下降，wait 比较覆盖归零先于阻塞的窗口。
 
 EventCount 在 stopping 后的 Gate 1→0 与 pending 1→0 分别广播。正常运行期间这两个归零转换不广播，成功发布仍逐次通知。M1/M3/M4 CV 变体在同一个 queue mutex 下写 stopping/通知，并在 Gate 或 pending 最终归零时持该锁广播。M3 最后 dequeue、M4 最后 local/global/全 victim 扫描都在停车锁内，与发布者的持锁通知配对。2026-10-12 锁外全扫描加锁内 local/global 轻查方案已于 2026-11-05 撤回：victim 可在锁外扫描后完成发布和通知，单靠锁内轻查会丢醒。锁内扫描的生产者等待成本保留为待测取舍，未来 generation 方案须单独论证。
 
 允许多个外部线程调用，重复通知无害。停止后所有 submit 都被拒，包含已有任务再提交子项。任务须自行处理 ShuttingDown。已接受任务仍执行完。
 
-被拒提交仍短暂入门，连续拒绝流可延迟 shutdown 返回，调用方应停止生产；不承诺外部持续调用、无限任务、永久阻塞或线程不被调度时有界完成。同步 shutdown 不能在本池任务/回调中调用，避免自己持 Gate 的自等待。
+关门之后发现停止位的提交在门外完成拒绝清理。关闭前成功取得准入的调用仍可能由于满队列被拒，其清理继续纳入在途计数。调用方必须等所有成员调用返回后才能销毁池，包括在门外被拒的调用。仍需已准入的工作最终返回并得到调度。
 
 ### 9.2 worker 退出
 
-按 stopping SC → 门 SC 为零 → pending acquire 为零裁决。所有过门提交在 Gate 内计数/发布/执行，读到停止和门零后不会再接受任务；pending 零表示存量清空。后来的拒绝提交不改 pending。
+先用一次 SC load 确认提交门只含停止位，再用 acquire load 确认 pending 为零。所有过门提交在 Gate 内计数、发布或内联执行。门达到停止且零在途后保持终止状态，pending 零表示存量清空。
 
 M1 的 condition_variable worker 谓词还将 gate==0 纳入退出条件，避免 worker 在提交者已通过 stop 检查、尚未执行 pending++ 时退出。Gate 1→0 在 stopping 已置位时持 queue mutex 再广播，覆盖这个窗口；pending 1→0 在同一锁上广播以唤醒仍有其他 worker task 的停机 worker。
 
-EventCount 注册后按相同完整谓词裁决。最终归零早于注册时由退出检查拦截；晚于检查时由对应 epoch 推进或 Signaled 标记拦截。即使 pending 一直为零，拒绝提交的 capture 析构仍可能持 gate，故 gate 广播不能由 pending 广播代替。
+EventCount 注册后按相同完整谓词裁决。最终归零早于注册时由退出检查拦截，晚于检查时由对应 epoch 推进或 Signaled 标记拦截。已准入的任务可能已全部完成而提交者仍在离门前，例如 pending 归零后的 CallerRuns 收尾，因此最后离门需要独立广播。
 
 ### 9.3 drain
 
@@ -677,7 +698,7 @@ EventCount 注册后按相同完整谓词裁决。最终归零早于注册时由
 
 ### 10.2 认领与可见性
 
-deque push bottom release；普通 pop bottom 减量按完整协议裁决；最后项 pop/steal top CAS。MPMC 用 position CAS 认领、slot seq 发布/释放，不承诺严格 FIFO 线性化。停止裁决在 stopping store，submit 过门在停止 load；EventCount 的 epoch 和每槽 Signaled 分别承担可见性与停车状态。
+deque push 用 bottom release，普通 pop bottom 减量按完整协议裁决，最后项 pop/steal 用 top CAS。MPMC 用 position CAS 认领并通过 slot seq 发布与释放。停止位的 SC `fetch_or` 与准入的 SC CAS 在同一原子修改序内裁决先后。EventCount 的 epoch 和每槽 Signaled 分别承担可见性与停车状态。
 
 ### 10.3 审核缺陷与回归
 
@@ -713,7 +734,7 @@ worker 内本地满不是丢弃/Abort 入口：转投当前新任务，全局仍
 
 ### 12.1 配置
 
-worker_count=0 使用 hardware_concurrency；返回 0 时回退 1。显式 worker 数必须在平台和分配上限内。global/local 容量最低 16，校验后向上取 2 的幂；0/过小/取整或 byte multiplication 溢出抛 invalid_argument/length_error，不能依靠 release 消失的 assert。
+Linux 自动 worker 数由调用线程 affinity 与可见 cgroup v2 层级的最紧带宽配额决定，分数配额向上取整。读取不到 affinity 或在 generic backend 时使用 hardware_concurrency，最少 1。显式 worker 数必须在平台和分配上限内。global/local 容量最低 16，校验后向上取 2 的幂。过小或取整、分配长度溢出分别抛 invalid_argument 或 length_error。
 
 初版目标 64 位平台。容量限制低于索引上限并检查数组 byte size；所有分配失败正常抛 bad_alloc。底层 normalized_capacity 构造函数为内部 API，公开配置必须先规范化。
 
@@ -748,7 +769,7 @@ slot_bytes 使用该原语实际 Slot 尺寸（含布局 padding），不得用 
 1. 校验 Options，拷贝回调，构造全局队列/EventCount/统计。
 2. 构造全部 WorkerCtx，用 vector<unique_ptr<WorkerCtx>> 保持地址稳定。
 3. 启动 worker；线程运行时所有 victim/WaitSlot 已存在。可用启动屏障，但不得访问未构造 victim。
-4. 第 k 个启动失败：保存原异常，store stopping → notify_all → join 已建线程 → 销毁上下文 → 重抛。
+4. 第 k 个启动失败：保存原异常，设置提交门停止位 → notify_all → join 已建线程 → 销毁上下文 → 重抛。
 
 构造中对象不能泄漏给外部，失败阶段 pending 应为零。绑核/线程名失败记 warning；调度安全不能依赖绑核。
 
@@ -776,6 +797,9 @@ Stats 字段：
 |---|---|
 | submitted | 接受的任务数，**包括 CallerRuns** |
 | rejected | 全局不可入/关闭等拒绝处理触发次数，含 CallerRuns；每次提交最多一次 |
+| rejected_queue_full / rejected_shutdown / rejected_task_limit | 各 reason 实际拒绝的提交 |
+| in_flight_submissions / stopping | 从同一次 gate load 提取的计数与停止位 |
+| task_slots_used | 有限额时正在构造或存活的 Task 槽数，含销毁中的包装 |
 | discarded | DiscardOldest 真正销毁的旧任务数 |
 | completed | 所有执行完成任务数，含异常和 CallerRuns |
 | worker_completed / inline_completed | worker 取队列执行与 submit 内联执行分开；两者和为 completed |

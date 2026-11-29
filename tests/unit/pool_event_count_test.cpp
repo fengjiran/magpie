@@ -7,7 +7,6 @@
 #include <magpie/detail/test_hooks.hpp>
 #include <magpie/thread_pool.hpp>
 #include <thread>
-#include <utility>
 
 // 标定形态下测试 target 由 CMake 传入映射宏；未传入时使用主设计 §16.2 默认。
 #if !defined(MAGPIE_BULK_LIMIT)
@@ -338,10 +337,10 @@ TEST(PoolEventCount, BatchRemainderWakesParkedWorker) {
 
 namespace {
 struct ClosingWait {
-    std::atomic<bool> stopped{false}, recorded{false}, initial_used{false};
+    std::atomic<bool> stopped{false}, recorded{false};
     std::atomic<unsigned> exits{0};
-    std::latch parked{1}, resume_backend{1}, initial_prepare{1}, resume_prepare{1};
-    bool pause_backend = false, hold_initial = false;
+    std::latch parked{1}, resume_backend{1}, submit_leaving{1}, release_submit{1};
+    bool pause_backend = false, pause_submit_exit = false;
     static void hook(P point, std::size_t, void *context) noexcept {
         auto &s = *static_cast<ClosingWait *>(context);
         thread_local bool prepared_after_stop = false;
@@ -349,11 +348,11 @@ struct ClosingWait {
             s.stopped.store(true);
         }
         if (point == P::BeforeEventPrepare) {
-            if (s.hold_initial && !s.initial_used.exchange(true)) {
-                s.initial_prepare.count_down();
-                s.resume_prepare.wait();
-            }
             prepared_after_stop = s.stopped.load();
+        }
+        if (point == P::BeforeSubmitLeavesGate && s.pause_submit_exit) {
+            s.submit_leaving.count_down();
+            s.release_submit.wait();
         }
         if (point == P::EventBeforeBackendWait && prepared_after_stop &&
             !s.recorded.exchange(true)) {
@@ -411,7 +410,7 @@ TEST(PoolEventCount, FinalPendingZeroBeforeKernelWait) { closing_pending(true); 
 
 TEST(PoolEventCount, FinalGateZeroWakesClosingWorkerWithoutPending) {
     ClosingWait state;
-    state.hold_initial = true;
+    state.pause_submit_exit = true;
     magpie::detail::PoolTestHooks hooks{ClosingWait::hook, nullptr, &state};
     magpie::detail::install_pool_test_hooks(&hooks);
     struct Reset {
@@ -421,40 +420,18 @@ TEST(PoolEventCount, FinalGateZeroWakesClosingWorkerWithoutPending) {
         std::fprintf(stderr, "closing gate parked=%d exits=%u\n", state.recorded.load(),
                      state.exits.load());
     });
-    std::latch retiring{1}, release_capture{1};
-    struct Capture {
-        std::latch *retiring;
-        std::latch *release;
-        Capture(std::latch *a, std::latch *b) : retiring(a), release(b) {}
-        Capture(Capture &&other) noexcept
-            : retiring(std::exchange(other.retiring, nullptr)), release(other.release) {}
-        ~Capture() noexcept {
-            if (retiring) {
-                retiring->count_down();
-                release->wait();
-            }
-        }
-        void operator()() const noexcept {}
-    };
     magpie::ThreadPool pool(options());
-    state.initial_prepare.wait();
-    pool.shutdown();
-    std::atomic<bool> rejected{false};
-    std::thread submitter([&] {
-        try {
-            pool.submit(Capture{&retiring, &release_capture});
-        } catch (const magpie::QueueFullError &e) {
-            rejected.store(e.reason == magpie::QueueFullReason::ShuttingDown);
-        }
-    });
-    retiring.wait(); // Rejected submission holds the gate but never adds pending.
-    state.resume_prepare.count_down();
+    std::thread submitter([&] { pool.submit([] {}); });
+    state.submit_leaving.wait();
+    pool.drain(); // The task retires while its admitted submitter still holds the gate.
+    std::thread controller([&] { pool.shutdown(); });
     state.parked.wait();
-    release_capture.count_down();
+    state.release_submit.count_down();
     submitter.join();
     state.wait_exits(1);
-    EXPECT_TRUE(rejected.load());
-    EXPECT_EQ(pool.stats().submitted, 0U);
+    controller.join();
+    EXPECT_EQ(pool.stats().submitted, 1U);
+    EXPECT_EQ(pool.stats().completed, 1U);
     EXPECT_EQ(pool.stats().pending, 0U);
     EXPECT_EQ(pool.stats().registered_waiters, 0U);
 }

@@ -62,10 +62,14 @@ python3 tools/model/run_event_count_models.py \
 
 2026-11-05 新增 `closing.c`：SC gate/stop、acquire pending 读取与 acq_rel 最终递减、drain mutex 停止配对、最终通知和注册后退出复查。单 worker 枚举停止与最终转换竞态；双 worker 枚举停止已经发布后的最终广播；两轮注册也在已停止情形枚举。双 worker 同时枚举整个停止竞态的首次运行超过 120s，原始超时保留，不能把分解后的投影称作该范围通过。负例分别删最终 pending/gate 通知、完整退出重查或 drain mutex 配对；未配对初稿实际找到反例并修复。
 
-`gate_wait.c` 用原子比较/停车边界抽象标准 atomic wait，检查两个控制等待者与最后离门通知，删除控制通知为负例；不模拟某个 stdlib 的 futex/锁实现或无限拒绝流。新增模型与原核心模型一同运行，结果和源码身份见 [M6 修复记录](../../docs/milestones/M6-review-fixes.md)。
+`gate_wait.c` 用原子比较和停车边界抽象标准 atomic wait，检查两个控制等待者与最后离门通知。2026-11-29 更新 `closing.c` 和 `gate_wait.c` 以投影统一的 gate 停止位与计数，增加准入与关门竞态。负例分别删掉控制通知，或让关门后的拒绝清理留在门内。[本轮证据](../../docs/milestones/M6-audit-fixes-2026-11-29.md) · [M6 历史修复记录](../../docs/milestones/M6-review-fixes.md)
 
 本机原工具缺失后在 `build/tools` 隔离构建了同一固定 GenMC commit 和 LLVM 19.1.7，未修改系统安装。官方包版本/SHA-256 与命令存入本机修复归档。该隔离工具及其 clang 子进程需要进程级 `LD_LIBRARY_PATH` 包含 `build/tools/llvm19-root/usr/lib/x86_64-linux-gnu` 和 `usr/lib/llvm-19/lib`；不修改全局环境。能力探针重新验证，不能将构建成功当作模型通过。
 
 ## 同步分片槽协议投影
 
 `shard_pool/slot.c` 投影一个 worker 槽、两个调用线程先后派发、代数重用，以及第二轮接收后到汇合之间发起的关闭。`BAD_PUBLICATION` 与 `BAD_COMPLETION` 分别将发布和完成的 release 改为 relaxed，预期在 `input` 和 `output` 上出现 `Non-atomic race` 和对应 DOT 反例。等待用值谓词抽象，模型检查安全性。生产测试负责 C++20 等待、唤醒、亲和性和线程回收。[运行命令与证据](../../docs/milestones/AetherMind-shard-pool.md)
+
+## 任务槽限额投影
+
+`task_budget/slots.c` 投影容量为一的预留计数、一个构造回退的提交者、一个可发布的提交者及其 worker。`RELEASE_BEFORE_RETIREMENT` 在清理完成前归还槽，预期命中新构造导致两个包装同时存活的断言。生产测试另覆盖真实 callable、future、丢弃、关闭和在途预留。[运行命令与证据](../../docs/milestones/M6-industrial-followup-2026-11-29.md)

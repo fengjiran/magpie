@@ -74,7 +74,7 @@ private:
 }  // namespace detail
 
 enum class RejectionPolicy { CallerRuns, Abort, DiscardOldest };
-enum class QueueFullReason { QueueFull, ShuttingDown };
+enum class QueueFullReason { QueueFull, ShuttingDown, TaskLimit };
 
 class MAGPIE_EXPORT QueueFullError final : public std::runtime_error {
 public:
@@ -91,6 +91,8 @@ struct ThreadPoolOptions {
     bool pin_to_cores = false;
     std::size_t worker_stack_size = 0;
     std::function<void(std::exception_ptr)> exception_handler;
+    // Optional limit on task wrappers under construction, queued or executing.
+    std::size_t max_pending_tasks = 0;
 };
 
 class MAGPIE_EXPORT ThreadPool {
@@ -105,14 +107,19 @@ public:
 
     template <TaskCallable F>
     void submit(F&& f) {
-        submit_task(new TaskImpl<std::decay_t<F>>(std::forward<F>(f)));
+        TaskReservation reservation(*this);
+        auto* task = new TaskImpl<std::decay_t<F>>(std::forward<F>(f));
+        reservation.transfer();
+        submit_task(task);
     }
 
     template <TaskCallable F>
     auto submit_async(F&& f)
         -> std::future<std::invoke_result_t<std::decay_t<F>&>> {
+        TaskReservation reservation(*this);
         auto task = std::make_unique<detail::AsyncTask<std::decay_t<F>>>(std::forward<F>(f));
         auto future = task->get_future();
+        reservation.transfer();
         submit_task(task.release());
         return future;
     }
@@ -145,15 +152,44 @@ public:
         std::optional<std::uint64_t> wait_syscalls;
         std::optional<std::uint64_t> wait_eagain;
         std::optional<std::uint64_t> wait_eintr;
+        std::uint64_t rejected_queue_full = 0;
+        std::uint64_t rejected_shutdown = 0;
+        std::uint64_t rejected_task_limit = 0;
+        std::uint64_t in_flight_submissions = 0;
+        std::size_t task_slots_used = 0;
+        bool stopping = false;
     };
 
     [[nodiscard]] Stats stats() const noexcept;
 
 private:
+    class TaskReservation {
+    public:
+        explicit TaskReservation(ThreadPool& pool) : owner_(pool.task_limit_enabled_ ? &pool : nullptr) {
+            if (owner_ != nullptr) {
+                owner_->reserve_task_slot();
+            }
+        }
+        ~TaskReservation() {
+            if (owner_ != nullptr) {
+                owner_->release_task_slot();
+            }
+        }
+        TaskReservation(const TaskReservation&) = delete;
+        TaskReservation& operator=(const TaskReservation&) = delete;
+        void transfer() noexcept { owner_ = nullptr; }
+
+    private:
+        ThreadPool* owner_;
+    };
+
     struct Impl;
+    const bool task_limit_enabled_;
     std::unique_ptr<Impl> impl_;
 
     void submit_task(Task* task);
+    void reserve_task_slot();
+    void release_task_slot() noexcept;
 };
 
 }  // namespace magpie

@@ -23,6 +23,10 @@
 
 池层最多重复 STEAL_CAP 次单元素 steal，每项都有独立 CAS；首个失败即停止。全局 dequeue_bulk 的 limit 钳制为 min(BULK_LIMIT, local_capacity)。仅本地为空时接收，整批转移完成前不执行用户代码。
 
+2026-11-29 池层在连续领取 32 个本地任务后优先尝试全局单项 dequeue，防止本地续链长期跳过全局队列。此路径直接执行全局任务，本地容量可保持任意合法值。全局批接收仍须等待本地 pop 为空。[进度与容量回归](../docs/milestones/M6-audit-fixes-2026-11-29.md)
+
+Victim 遍历由每 worker 的全量列表改为从随机起点遍历紧凑索引环。将 `[0, W−2]` 中从 owner 下标起的索引加一，即恰好映射其他 `W−1` 个 worker。最后扫描仍可到达全部 victim，每 worker 的选择器空间为常数。该变化属于池层探测顺序，deque 的认领、容量和内存序沿用本 ADR。
+
 2026-10-04 M5 审核修订：非空批次保留第一项直接执行，只把其余项逆序发布到接收端 deque。禁止整批重新发布后再 pop 执行项，否则并发接收者可持续互相窃取而没有任务推进。剩余项发布完成、注销等待注册并通知以后才执行保留项；原语内存序及批容量上限不变。
 
 删除 spill_lowest_half、overflow 双缓冲、take_overflow 和 drain_spill_overflow。R3/R4 通过消除半批暂存协议修复。内部局部满是已接受任务的调度降级，不走配置的 Abort/DiscardOldest，始终以完成任务为义务。

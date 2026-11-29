@@ -8,6 +8,7 @@ project(magpie
 
 include(CTest)
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 include(cmake/MagpieToolchain.cmake)
 include(cmake/MagpieOptions.cmake)
@@ -95,7 +96,8 @@ elseif(MAGPIE_SANITIZER STREQUAL "address-undefined")
     target_link_options(magpie_sanitizers INTERFACE -fsanitize=address,undefined)
 endif()
 
-set(MAGPIE_POOL_SOURCES src/thread_pool.cpp src/shard_pool.cpp src/worker_thread.cpp)
+set(MAGPIE_POOL_SOURCES src/thread_pool.cpp src/shard_pool.cpp src/worker_thread.cpp
+    src/worker_budget.cpp)
 if(MAGPIE_BUILD_SHARED)
     add_library(magpie SHARED src/build_info.cpp ${MAGPIE_POOL_SOURCES} ${MAGPIE_EVENTCOUNT_SOURCES})
 else()
@@ -109,6 +111,7 @@ target_include_directories(magpie
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_compile_definitions(magpie PRIVATE MAGPIE_BUILDING_LIBRARY
     MAGPIE_EVENTCOUNT_USE_FUTEX=${MAGPIE_EVENTCOUNT_USE_FUTEX})
@@ -125,7 +128,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(magpie PRIVATE _GNU_SOURCE=1)
 endif()
-target_compile_definitions(magpie PUBLIC "MAGPIE_BUILD_TYPE=\"$<CONFIG>\"")
+target_compile_definitions(magpie PUBLIC "$<BUILD_INTERFACE:MAGPIE_BUILD_TYPE=\"$<CONFIG>\">")
 target_link_libraries(magpie PUBLIC magpie_sanitizers Threads::Threads)
 if(MAGPIE_ENABLE_TEST_HOOKS)
     if(NOT BUILD_TESTING)
@@ -176,6 +179,26 @@ set_target_properties(magpie PROPERTIES
     POSITION_INDEPENDENT_CODE YES
 )
 magpie_apply_project_defaults(magpie)
+
+set(_magpie_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/magpie")
+install(TARGETS magpie magpie_sanitizers EXPORT magpieTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(DIRECTORY include/magpie DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+    FILES_MATCHING PATTERN "*.hpp" PATTERN "detail" EXCLUDE)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/magpie/build_config.hpp"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/magpie")
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/magpie")
+install(EXPORT magpieTargets NAMESPACE magpie:: DESTINATION "${_magpie_package_dir}")
+configure_package_config_file(cmake/magpieConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/magpieConfig.cmake"
+    INSTALL_DESTINATION "${_magpie_package_dir}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/magpieConfigVersion.cmake"
+    COMPATIBILITY ExactVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/magpieConfig.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/magpieConfigVersion.cmake"
+    DESTINATION "${_magpie_package_dir}")
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

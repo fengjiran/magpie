@@ -4,6 +4,7 @@
 #include "execution_scope.hpp"
 
 #include "worker_thread.hpp"
+#include "worker_budget.hpp"
 #if defined(MAGPIE_USE_EVENT_COUNT)
 #include "event_count.hpp"
 #include "spin_wait.hpp"
@@ -59,7 +60,10 @@ namespace magpie {
         // 批接收 buffer 必须同时容纳全局 bulk 与 steal 的最大标定值。
         constexpr std::size_t kBatchCap =
                 MAGPIE_BULK_LIMIT > MAGPIE_STEAL_CAP ? MAGPIE_BULK_LIMIT : MAGPIE_STEAL_CAP;
+        constexpr unsigned kLocalTasksBeforeGlobalProbe = 32;
 #endif
+        constexpr auto kGateClosed = std::uint64_t{1} << 63;
+        constexpr auto kGateCountMask = kGateClosed - 1;
 
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
         enum class HookPoint {
@@ -92,6 +96,7 @@ namespace magpie {
             EventAfterBackendReturn,
             CvAfterProbeBeforeParkLock,
             ShutdownBeforeGateWait,
+            BeforeSubmitLeavesGate,
         };
 #endif
 
@@ -146,14 +151,6 @@ namespace magpie {
             return capacity;
         }
 
-        [[nodiscard]] std::size_t effective_worker_count(std::size_t requested) noexcept {
-            if (requested != 0) {
-                return requested;
-            }
-            const auto hardware_hint = std::thread::hardware_concurrency();
-            return hardware_hint == 0 ? 1 : static_cast<std::size_t>(hardware_hint);
-        }
-
         // 统计计数器：relaxed fetch_add、uint64 直接回绕。饱和守卫只保留在
         // 协议字段（pending/提交门/epoch），统计字段命不中 2^64 且不参与协议。
         void increment_stat(std::atomic<std::uint64_t> &counter) noexcept {
@@ -197,16 +194,7 @@ namespace magpie {
                     ),
             random_state((worker_index + 1) * 0x9e3779b97f4a7c15ULL)
 #endif
-            {
-#if defined(MAGPIE_USE_WORK_STEALING)
-                victims.reserve(implementation->worker_total - 1);
-                for (std::size_t i = 0; i < implementation->worker_total; ++i) {
-                    if (i != index) {
-                        victims.push_back(i);
-                    }
-                }
-#endif
-            }
+            {}
 
             std::size_t index;
             Impl *owner;
@@ -238,7 +226,7 @@ namespace magpie {
 #endif
             ChaseLevDeque local;
             std::array<Task *, kBatchCap> batch{};
-            std::vector<std::size_t> victims;
+            unsigned consecutive_local_tasks = 0;
             std::uint64_t random_state;
             std::uint64_t random() noexcept {
                 random_state ^= random_state >> 12;
@@ -280,16 +268,17 @@ namespace magpie {
         const auto event = event_count.snapshot();
         epoch= event.epoch; registered= event.registered;
 #endif
-        hooks->on_snapshot ( {
-            stopping.load(), in_flight_submitters.load(), pending.load(), enq, deq, epoch, registered
-        }, hooks->context);
+            const auto gate = gate_state.load();
+            hooks->on_snapshot({(gate & kGateClosed) != 0,
+                                static_cast<std::size_t>(gate & kGateCountMask),
+                                pending.load(), enq, deq, epoch, registered}, hooks->context);
         }
         invoke_test_hook(point, index);
     }
 #endif
 
         static std::size_t checked_worker_count(std::size_t requested) {
-            const auto count = effective_worker_count(requested);
+            const auto count = requested == 0 ? detail::automatic_worker_count() : requested;
             if (count > std::vector<std::unique_ptr<WorkerCtx> >{}.max_size() ||
                 count > std::numeric_limits<std::size_t>::max() / sizeof(WorkerCtx)) {
                 throw std::length_error("worker count exceeds platform allocation limits");
@@ -357,6 +346,7 @@ namespace magpie {
             result.rejection = source.rejection;
             result.pin_to_cores = source.pin_to_cores;
             result.worker_stack_size = source.worker_stack_size;
+            result.max_pending_tasks = source.max_pending_tasks;
             return result;
         }
 
@@ -369,7 +359,14 @@ namespace magpie {
                 return;
             }
             ExecutionScope scope(owner);
+            retire_task(task);
+        }
+
+        void retire_task(Task *task) noexcept {
             delete task;
+            if (options.max_pending_tasks != 0) {
+                release_task_slot();
+            }
         }
 
         void run_one(WorkerCtx *worker, Task *task, bool worker_execution) noexcept {
@@ -389,7 +386,7 @@ namespace magpie {
                         report_unhandled_exception("task");
                     }
                 }
-                delete task;
+                retire_task(task);
             }
 
             if (worker_execution) {
@@ -433,7 +430,7 @@ namespace magpie {
                 // Pair with stopping's publication under this existing mutex.
                 // Otherwise both the final completer and a closing waiter may
                 // miss each other's state even though stopping itself is SC.
-                notify_workers = stopping.load(std::memory_order_seq_cst);
+                notify_workers = (gate_state.load(std::memory_order_seq_cst) & kGateClosed) != 0;
             }
             if (notify_workers) {
 #if !defined(MAGPIE_USE_EVENT_COUNT)
@@ -447,8 +444,8 @@ namespace magpie {
             TaskOwner task_owner{this, task};
             GateGuard gate{this};
 
-            if (stopping.load(std::memory_order_seq_cst)) {
-                increment_stat(submit_stats.rejected);
+            if (!gate.admitted) {
+                record_rejection(submit_stats.rejected_shutdown);
                 task_owner.destroy();
                 throw QueueFullError(QueueFullReason::ShuttingDown);
             }
@@ -530,6 +527,7 @@ namespace magpie {
                 dec_pending();
                 pending_reserved = false;
             }
+            increment_stat(submit_stats.rejected_queue_full);
             throw QueueFullError(QueueFullReason::QueueFull);
 #endif
         }
@@ -572,33 +570,66 @@ namespace magpie {
             MAGPIE_TEST_HOOK(MpmcRejectBeforeRollback, 0);
             task_owner.destroy();
             dec_pending();
+            increment_stat(submit_stats.rejected_queue_full);
             throw QueueFullError(QueueFullReason::QueueFull);
         }
 #endif
 
-        void enter_gate() {
-            auto current = in_flight_submitters.load(std::memory_order_seq_cst);
+        void record_rejection(std::atomic<std::uint64_t>& reason) noexcept {
+            increment_stat(submit_stats.rejected);
+            increment_stat(reason);
+        }
+
+        void reserve_task_slot() {
+            if ((gate_state.load(std::memory_order_seq_cst) & kGateClosed) != 0) {
+                record_rejection(submit_stats.rejected_shutdown);
+                throw QueueFullError(QueueFullReason::ShuttingDown);
+            }
+            auto used = task_slots_used.load(std::memory_order_relaxed);
             for (;;) {
-                if (current == std::numeric_limits<std::uint64_t>::max()) {
-                    std::fprintf(stderr, "magpie: submission gate overflow\n");
-                    std::terminate();
+                if (used == options.max_pending_tasks) {
+                    record_rejection(submit_stats.rejected_task_limit);
+                    throw QueueFullError(QueueFullReason::TaskLimit);
                 }
-                if (in_flight_submitters.compare_exchange_weak(
-                    current, current + 1, std::memory_order_seq_cst,
-                    std::memory_order_seq_cst)) {
+                if (task_slots_used.compare_exchange_weak(used, used + 1,
+                                                          std::memory_order_acquire,
+                                                          std::memory_order_relaxed)) {
                     return;
                 }
             }
         }
 
+        void release_task_slot() noexcept {
+            if (task_slots_used.fetch_sub(1, std::memory_order_release) == 0) {
+                std::terminate();
+            }
+        }
+
+        [[nodiscard]] bool try_enter_gate() noexcept {
+            auto current = gate_state.load(std::memory_order_seq_cst);
+            while ((current & kGateClosed) == 0) {
+                if (current == kGateCountMask) {
+                    std::fprintf(stderr, "magpie: submission gate overflow\n");
+                    std::terminate();
+                }
+                if (gate_state.compare_exchange_weak(
+                    current, current + 1, std::memory_order_seq_cst,
+                    std::memory_order_seq_cst)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void leave_gate() noexcept {
-            const auto old = in_flight_submitters.fetch_sub(1, std::memory_order_seq_cst);
-            if (old == 0) {
+            MAGPIE_TEST_HOOK(BeforeSubmitLeavesGate, 0);
+            const auto old = gate_state.fetch_sub(1, std::memory_order_seq_cst);
+            if ((old & kGateCountMask) == 0) {
                 std::fprintf(stderr, "magpie: submission gate underflow\n");
                 std::terminate();
             }
-            if (old == 1 && stopping.load(std::memory_order_seq_cst)) {
-                in_flight_submitters.notify_all();
+            if (old == (kGateClosed | 1)) {
+                gate_state.notify_all();
 #if !defined(MAGPIE_USE_EVENT_COUNT)
                 std::lock_guard<std::mutex> lock(queue_mutex);
 #endif
@@ -607,14 +638,20 @@ namespace magpie {
         }
 
         struct GateGuard {
-            explicit GateGuard(Impl *implementation) : impl(implementation) { impl->enter_gate(); }
-            ~GateGuard() noexcept { impl->leave_gate(); }
+            explicit GateGuard(Impl *implementation) noexcept
+                : impl(implementation), admitted(impl->try_enter_gate()) {}
+            ~GateGuard() noexcept {
+                if (admitted) {
+                    impl->leave_gate();
+                }
+            }
 
             GateGuard(const GateGuard &) = delete;
 
             GateGuard &operator=(const GateGuard &) = delete;
 
             Impl *impl;
+            const bool admitted;
         };
 
         struct TaskOwner {
@@ -643,10 +680,10 @@ namespace magpie {
             require_external_control(owner);
             publish_worker_stop();
             MAGPIE_TEST_HOOK(ShutdownAfterStop, 0);
-            for (auto active = in_flight_submitters.load(std::memory_order_seq_cst); active != 0;
-                 active = in_flight_submitters.load(std::memory_order_seq_cst)) {
+            for (auto state = gate_state.load(std::memory_order_seq_cst); state != kGateClosed;
+                 state = gate_state.load(std::memory_order_seq_cst)) {
                 MAGPIE_TEST_HOOK(ShutdownBeforeGateWait, 0);
-                in_flight_submitters.wait(active, std::memory_order_seq_cst);
+                gate_state.wait(state, std::memory_order_seq_cst);
             }
         }
 
@@ -656,7 +693,7 @@ namespace magpie {
 #endif
             {
                 std::lock_guard<std::mutex> lock(drain_mutex);
-                stopping.store(true, std::memory_order_seq_cst);
+                gate_state.fetch_or(kGateClosed, std::memory_order_seq_cst);
             }
             notify_queue_all();
         }
@@ -679,6 +716,7 @@ namespace magpie {
         static void worker_entry(void *argument) noexcept {
             auto *context = static_cast<WorkerCtx *>(argument);
             auto *implementation = context->owner;
+            detail::current_worker_pool = implementation->owner;
             try {
                 implementation->worker_loop(*context);
             } catch (...) {
@@ -736,40 +774,44 @@ namespace magpie {
             return count ? transfer_batch(context, count, migrated) : nullptr;
         }
         Task *acquire_ready(WorkerCtx &context, bool full_scan, bool &migrated, bool allow_steal = true) noexcept {
+            if (context.consecutive_local_tasks == kLocalTasksBeforeGlobalProbe) {
+                context.consecutive_local_tasks = 0;
+                // Local work can replenish itself indefinitely. Take a single
+                // global item here because the local deque may still be full.
+                Task *task = nullptr;
+                if (global_queue.dequeue(task)) {
+                    return task;
+                }
+            }
             if (auto *task = context.local.pop()) {
+                ++context.consecutive_local_tasks;
                 return task;
             }
+            context.consecutive_local_tasks = 0;
             const auto count = global_queue.dequeue_bulk(context.batch.data(),
                                                          std::min<std::size_t>(MAGPIE_BULK_LIMIT,
                                                                                local_capacity));
             if (count) {
                 return transfer_batch(context, count, migrated);
             }
-            if (!allow_steal || context.victims.empty()) {
+            const auto victim_count = worker_total - 1;
+            if (!allow_steal || victim_count == 0) {
                 return nullptr;
             }
-            if (!full_scan) {
-                // 非全扫描路径每轮从随机起点连续探测至多 MAGPIE_VICTIM_TRIES 个
-                // 不重复 victim，首个命中即返回；入睡前的全扫描仍遍历全部 victim。
-                const auto attempts = std::min<std::size_t>(MAGPIE_VICTIM_TRIES, context.victims.size());
-                const auto start = context.random() % context.victims.size();
-                for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
-                    const auto slot = (start + attempt) % context.victims.size();
-                    if (auto *task = steal_from(context, context.victims[slot], migrated)) {
-                        return task;
-                    }
-                }
-                return nullptr;
+            if (full_scan) {
+                MAGPIE_TEST_HOOK(BeforeFullScan, context.index);
             }
-            MAGPIE_TEST_HOOK(BeforeFullScan, context.index);
-            // Fixed storage, shuffled permutation; the final scan probes every
-            // other worker even when the normal one-victim attempt was unlucky.
-            for (std::size_t n = context.victims.size(); n > 1; --n) {
-                std::swap(context.victims[n - 1], context.victims[context.random() % n]);
-            }
-            for (auto victim: context.victims) {
+            const auto attempts = full_scan ? victim_count : std::min<std::size_t>(MAGPIE_VICTIM_TRIES, victim_count);
+            auto slot = context.random() % victim_count;
+            for (std::size_t i = 0; i < attempts; ++i) {
+                // The compact ring skips the owner. A full traversal visits
+                // each victim once without a per-worker permutation.
+                const auto victim = slot < context.index ? slot : slot + 1;
                 if (auto *task = steal_from(context, victim, migrated)) {
                     return task;
+                }
+                if (++slot == victim_count) {
+                    slot = 0;
                 }
             }
             return nullptr;
@@ -887,8 +929,7 @@ namespace magpie {
         }
 
         bool can_exit() const noexcept {
-            return stopping.load(std::memory_order_seq_cst) &&
-                   in_flight_submitters.load(std::memory_order_seq_cst) == 0 &&
+            return gate_state.load(std::memory_order_seq_cst) == kGateClosed &&
                    pending.load(std::memory_order_acquire) == 0;
         }
 
@@ -999,9 +1040,10 @@ namespace magpie {
         mutable std::mutex queue_mutex;
         std::condition_variable queue_cv;
         // 统计布局向 §13 对齐：shared 行（submitted/rejected/discarded）必须同行，
-        // pending、门、stopping、外联 inline 各单独行；per-worker 统计在 WorkerCtx。
-        alignas(MAGPIE_CACHE_LINE) std::atomic<bool> stopping{false};
-        alignas(MAGPIE_CACHE_LINE) std::atomic<std::uint64_t> in_flight_submitters{0};
+        // pending、门、外联 inline 各单独行；per-worker 统计在 WorkerCtx。
+        // Closing and admission share a modification order: after close, only
+        // submitters already admitted can change the count.
+        alignas(MAGPIE_CACHE_LINE) std::atomic<std::uint64_t> gate_state{0};
         alignas(MAGPIE_CACHE_LINE) std::atomic<std::uint64_t> pending{0};
         // Align the following region too: alignas(pending) alone permits a mutex
         // to occupy the unused bytes of pending's configured cache line.
@@ -1012,8 +1054,12 @@ namespace magpie {
             std::atomic<std::uint64_t> submitted{0};
             std::atomic<std::uint64_t> rejected{0};
             std::atomic<std::uint64_t> discarded{0};
+            std::atomic<std::uint64_t> rejected_queue_full{0};
+            std::atomic<std::uint64_t> rejected_shutdown{0};
+            std::atomic<std::uint64_t> rejected_task_limit{0};
         } submit_stats;
 
+        alignas(MAGPIE_CACHE_LINE) std::atomic<std::size_t> task_slots_used{0};
         alignas(MAGPIE_CACHE_LINE) std::atomic<std::uint64_t> inline_completed{0};
 #if !defined(MAGPIE_USE_EVENT_COUNT)
         alignas(MAGPIE_CACHE_LINE) std::atomic<std::uint64_t> wakes{0};
@@ -1024,12 +1070,14 @@ namespace magpie {
     QueueFullError::QueueFullError(QueueFullReason error_reason)
         : std::runtime_error(error_reason == QueueFullReason::QueueFull
                                  ? "queue unavailable"
-                                 : "thread pool is shutting down"),
+                                 : error_reason == QueueFullReason::TaskLimit
+                                       ? "thread pool task limit reached"
+                                       : "thread pool is shutting down"),
           reason(error_reason) {
     }
 
     ThreadPool::ThreadPool(const ThreadPoolOptions &options)
-        : impl_(nullptr) {
+        : task_limit_enabled_(options.max_pending_tasks != 0), impl_(nullptr) {
         impl_ = std::make_unique<Impl>(this, options);
     }
 
@@ -1060,6 +1108,17 @@ namespace magpie {
         impl_->submit(task);
     }
 
+    void ThreadPool::reserve_task_slot() {
+        if (impl_ == nullptr) {
+            throw std::logic_error("thread pool is not initialized");
+        }
+        impl_->reserve_task_slot();
+    }
+
+    void ThreadPool::release_task_slot() noexcept {
+        impl_->release_task_slot();
+    }
+
     void ThreadPool::shutdown() {
         require_external_control(this);
         if (impl_ == nullptr) {
@@ -1088,6 +1147,13 @@ namespace magpie {
         result.submitted = impl_->submit_stats.submitted.load(std::memory_order_relaxed);
         result.rejected = impl_->submit_stats.rejected.load(std::memory_order_relaxed);
         result.discarded = impl_->submit_stats.discarded.load(std::memory_order_relaxed);
+        result.rejected_queue_full = impl_->submit_stats.rejected_queue_full.load(std::memory_order_relaxed);
+        result.rejected_shutdown = impl_->submit_stats.rejected_shutdown.load(std::memory_order_relaxed);
+        result.rejected_task_limit = impl_->submit_stats.rejected_task_limit.load(std::memory_order_relaxed);
+        const auto gate = impl_->gate_state.load(std::memory_order_relaxed);
+        result.in_flight_submissions = gate & kGateCountMask;
+        result.stopping = (gate & kGateClosed) != 0;
+        result.task_slots_used = impl_->task_slots_used.load(std::memory_order_relaxed);
         result.inline_completed = impl_->inline_completed.load(std::memory_order_relaxed);
         // per-worker 统计聚合：stats() 非热路径，聚合循环不进执行/提交热循环。
         std::uint64_t worker_completed = 0, stolen = 0, local_spills = 0;

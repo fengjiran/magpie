@@ -13,7 +13,7 @@ python3 scripts/run_ctest.py --build-dir build/release-eventcount --mode stress
 
 ## 获取、注册与执行
 
-先探测 local/global/随机 victim，再执行至多 1024 次 cpu_relax、8 次 yield（当前内置默认，可按标定选项构建覆写）；退避只探测 local/global。仍无任务时 prepare epoch、注册本 worker、重新检查 stopping→gate→pending 的完整退出谓词、完整扫描全部 victim、复查 epoch，最后进入 backend wait。所有路径配平注册，注销前不运行用户代码或发起迁移通知。
+先探测 local/global/随机 victim，再执行至多 1024 次 cpu_relax、8 次 yield（当前内置默认，可按标定选项构建覆写）。退避只探测 local/global。仍无任务时 prepare epoch、注册本 worker、复查提交门已关闭且在途数和 pending 为零的完整退出谓词、完整扫描全部 victim、复查 epoch，最后进入 backend wait。所有路径配平注册，注销前只探测或认领任务。
 
 每个成功领取的非空批次保留一个独占执行项，只把其余项发布到本地。这个执行项不再被其他 worker 取走，避免有限任务在 worker 间反复迁移而没有执行。剩余项发布完成后先注销、再通知、再执行；单项批次没有剩余发布，不额外发迁移通知。原有容量钳制、单项 CAS、CallerRuns 与 capture 生命周期契约继续适用。
 

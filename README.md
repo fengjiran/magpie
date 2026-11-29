@@ -32,11 +32,23 @@ python3 scripts/run_ctest.py --build-dir build/release --mode stress
 python3 scripts/run_ctest.py --build-dir build/release --mode soak
 ```
 
-外层进程超时分别为 300 秒、3600 秒和 86400 秒；CTest 单测试超时由 CMake 注册 helper 设置。空标签会返回错误，避免把没有测试误报为通过。M1 包含 fast 池语义测试和一百万任务 ID 守恒 stress 用例；soak 门禁待后续里程碑加入。
+外层进程超时分别为 300 秒、3600 秒和 86400 秒。`soak` 默认连续运行一小时，反复验证两个池的任务守恒、限额和分片汇合。可设置 `MAGPIE_SOAK_SECONDS` 为 1–3600 秒做开发复跑，正式长时验证使用默认时长。
+
+## 安装与消费
+
+```sh
+cmake -S . -B build/install -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/install --parallel 2
+cmake --install build/install --prefix "$PWD/build/magpie-prefix"
+```
+
+下游通过 `find_package(magpie CONFIG REQUIRED)` 使用 `magpie::magpie`，配置时可将安装位置传给 `CMAKE_PREFIX_PATH`。共享库构建使用 `-DMAGPIE_BUILD_SHARED=ON`。安装包含公共头、构建配置和 CMake targets。消费者应使用同一版本的头和库重新编译。
 
 ## ThreadPool 使用
 
 API 示例、拒绝策略、future 异常、同步关闭禁令、统计口径和 M1 限制见 [`docs/thread-pool.md`](docs/thread-pool.md)。
+
+Linux 自动 worker 数按调用线程的亲和集合及可见 cgroup v2 CPU 配额确定。需要限制池内存活任务数时，可设置 `max_pending_tasks`，让池在包装任务前完成限额检查。[资源与过载契约](docs/thread-pool.md)
 
 面向 AetherMind RunTiles 的 [`ShardPool`](docs/shard-pool.md) 提供无分配同步派发、固定分片线程、Linux 严格绑核和 worker 初始化就绪确认。
 

@@ -25,7 +25,7 @@ DiscardOldest 是一次当前头部 dequeue，不跳过未发布头。每次删�
 
 ## condition_variable 握手
 
-worker 先在停车 mutex 外 try_dequeue，失败后持原 queue/parking mutex 再探测，之后判断 stopping→gate→pending，再 CV wait。Task 在 queue 调用完全返回、停车 mutex 释放后执行。
+worker 先在停车 mutex 外 try_dequeue，失败后持原 queue/parking mutex 再探测，随后判断提交门已关闭且在途数和 pending 为零，再决定退出或 CV wait。Task 在 queue 调用完全返回、停车 mutex 释放后执行。
 
 每次成功发布先完成 seq release，再获得这把停车 mutex 并 notify_one。若发布发生在 worker 最后探测和实际 wait 之间，notifier 必须等 worker 原子释放锁并等待，通知不会丢失。head reservation 恢复发布也走同一通知路径。停止发布及关闭中的 gate/pending 归零继续持该 mutex notify_all；构造回滚也沿用此协议。
 

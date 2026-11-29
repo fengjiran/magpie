@@ -85,6 +85,7 @@ struct ShardPool::Impl {
 
     static void worker_entry(void* argument) noexcept {
         auto& worker = *static_cast<Worker*>(argument);
+        detail::current_worker_pool = worker.pool->owner;
         try {
             worker.pool->initialize_worker(worker.index);
         } catch (...) {

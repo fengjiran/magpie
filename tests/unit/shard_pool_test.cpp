@@ -154,6 +154,41 @@ TEST(ShardPool, ValidatesRoundsAndWaitsForAnAdmittedRoundAtShutdown) {
     EXPECT_EQ(pool.run_shards(4, noop, nullptr), ShardRunResult::Stopped);
 }
 
+TEST(ShardPool, WorkerThreadLocalDestructorCannotJoinItsPool) {
+    std::atomic<bool> cleanup_entered{false}, guarded{false};
+    const magpie::test::Watchdog watchdog([&] {
+        std::fprintf(stderr, "worker cleanup entered=%d guarded=%d\n",
+                     cleanup_entered.load(), guarded.load());
+    });
+    ShardPool pool({.worker_count = 1});
+    const struct Context {
+        ShardPool& pool;
+        std::atomic<bool>& entered;
+        std::atomic<bool>& guarded;
+    } context{pool, cleanup_entered, guarded};
+
+    struct Cleanup {
+        Context context;
+
+        ~Cleanup() {
+            context.entered = true;
+            try {
+                context.pool.shutdown();
+            } catch (const std::logic_error&) {
+                context.guarded = true;
+            }
+        }
+    };
+    EXPECT_EQ(pool.run_shards(2, [](const void* opaque, std::size_t index) noexcept {
+        if (index != 0) {
+            static thread_local Cleanup cleanup{*static_cast<const Context*>(opaque)};
+        }
+    }, &context), ShardRunResult::Completed);
+    pool.shutdown();
+    EXPECT_TRUE(cleanup_entered.load());
+    EXPECT_TRUE(guarded.load());
+}
+
 struct Startup {
     std::atomic<unsigned> entered{0};
     std::atomic<unsigned> exited{0};

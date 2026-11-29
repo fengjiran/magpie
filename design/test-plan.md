@@ -76,8 +76,9 @@ L1 随机守恒 + L2 确定性缝 + L3 小历史/弱内存有界模型。模型�
 | registered stop | stop检查false后 | ShutdownAfterRegisteredCheck |
 | EventCount wait | epoch复查后、backend_wait前 | WakeBeforeKernelWait / SeparateWaitWords |
 | backend_signal | CAS标记后、wake前 | WakeBeforeKernelWait / ConcurrentNotifyRegistration |
-| submit | 已过 Gate 且 stop 检查为 false、pending++前；stop under queue mutex 发布后 | ShutdownGateRace |
+| submit | 已通过准入 CAS、pending++ 前，以及停止位发布并广播后 | ShutdownGateRace |
 | shutdown gate wait | 已读取非零 gate、atomic wait 前 | GateZeroBeforeControllerWait：归零与通知先完成，再允许 wait |
+| submit gate exit | 已结束发布或内联执行、在途数递减前 | FinalGateZeroWakesClosingWorkerWithoutPending |
 | drain | 谓词观察到 pending>0、进入 condition wait 的锁交接前 | DrainNotifyRace |
 | dec_pending | 1→0后、drain锁前 | DrainNotifyRace |
 | worker create | 全部 WorkerCtx 已构造，先前 worker 已停在 wait，下一次创建前 | ConstructorFailureRollback |
@@ -137,6 +138,10 @@ R5：A通过W5后暂停，通知标记A，B恢复注册；B不能改A的word，�
 R7：外部CallerRuns、worker局部满fallback、异常回调、capture析构、跨池嵌套回到较早执行帧，分别验证guard。捕获析构中调用控制API的测试应捕获logic_error；throw逃出noexcept destructor按既定语言规则terminate。
 
 关停停车：在 shutdown 的通知已完成后确认新注册，分别仅依赖最后 pending、最后 gate 通知使 worker 退出；主线程在任何额外 shutdown/析构前等待退出。最后项独占执行权回归改用完成的最后扫描作为 peer 观察点，不依赖关停忙等产生第二轮探测。临时变异删除锁内 victim 探测或任一最终通知必须失败，不能靠收尾广播救活。
+
+2026-11-29 审核修复增加 `ShutdownReturnsWhileLateRejectedCaptureIsRetiring`，保持已关闭后被拒的 capture 析构停在 latch 上，同时要求 shutdown 返回。`FinalGateZeroWakesClosingWorkerWithoutPending` 让已准入任务先退休，待 worker 在关停后注册，再放行该提交者最后离门。`WorkerThreadLocalDestructorHasControlGuard` 和 `WorkerThreadLocalDestructorCannotJoinItsPool` 覆盖专属 worker 的原生 TLS 析构。`GlobalTaskRunsDuringLocalContinuationChain` 在全局环满且本地续链持续可用时验证第 32 个本地任务后的全局领取，以及全部任务守恒。
+
+工业审计后续覆盖 `WorkerBudget` 的 Linux affinity、cgroup v2 层级与无效输入，`TaskLimitRejectsBeforeWrappingAndCountsCallableRetirement` 的构造和销毁窗口，以及回滚时任务槽归还。旧有 `FullScanCoversAllVictims` 用于紧凑 victim 环。静态和共享安装消费者移动安装前缀后通过 `find_package` 构建和运行。`PoolsSoak.RepeatedSubmissionAndShardRounds` 默认运行 3600 秒，每轮用独立 watchdog 检查任务 ID 守恒、拒绝分类、槽归零、分片结果和最终关闭。缩短运行只作为 smoke 记录。
 
 async capture 的 retirement 必须在仍保留 future/shared_future 时检查，不能先 get/reset future 再检查，否则会掩盖标准库延迟销毁 callable 的差异。`bench/test_runner.py` 的 replay 回归使用冻结长窗口配置验证显式 smoke 永不获得正式资格，并拒绝旧版本错误标记 eligible 的 smoke 初始归档；mock 环境只验证分类逻辑，不作为 Linux 或性能证据。
 

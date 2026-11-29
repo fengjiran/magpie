@@ -40,6 +40,8 @@ def main():
            ('missing-closing-exit-recheck',sources[2],['-DOMIT_EXIT_RECHECK'],True)]
     cases.append(('unpaired-final-pending-stop',sources[2],['-DPENDING_ONLY','-DOMIT_STOP_MUTEX'],True))
     cases.extend([('two-gate-controllers',sources[3],[],False),
+                  ('racing-admission-and-close',sources[3],['-DWITH_RACING_SUBMIT'],False),
+                  ('late-rejection-holds-gate',sources[3],['-DWITH_RACING_SUBMIT','-DCOUNT_LATE_REJECTION'],True),
                   ('missing-controller-notify',sources[3],['-DOMIT_CONTROLLER_NOTIFY'],True)])
     try:
         for name,source,flags,negative in cases:

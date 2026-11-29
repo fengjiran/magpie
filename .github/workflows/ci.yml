@@ -161,14 +161,26 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.extended_label != 'fast'
     name: Linux / ${{ inputs.extended_label }}
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
       - name: Configure release
+        if: inputs.extended_label == 'stress'
         run: cmake --preset release
       - name: Build
+        if: inputs.extended_label == 'stress'
         run: cmake --build --preset release --parallel 2
-      - name: Run selected test label
-        run: python3 scripts/run_ctest.py --build-dir build/release --mode "${{ inputs.extended_label }}"
+      - name: Run stress
+        if: inputs.extended_label == 'stress'
+        run: python3 scripts/run_ctest.py --build-dir build/release --mode stress
+      - name: Configure and build soak
+        if: inputs.extended_label == 'soak'
+        run: |
+          cmake --preset asan-ubsan-eventcount
+          cmake --build --preset asan-ubsan-eventcount --parallel 2
+      - name: Run hour-long soak
+        if: inputs.extended_label == 'soak'
+        run: python3 scripts/run_ctest.py --build-dir build/asan-ubsan-eventcount --mode soak

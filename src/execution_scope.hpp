@@ -10,6 +10,9 @@ struct ExecutionFrame {
 };
 
 inline thread_local ExecutionFrame* current_execution_frame = nullptr;
+// Dedicated workers keep their identity after the entry function returns,
+// so user thread-local destructors cannot synchronously control that pool.
+inline constinit thread_local const void* current_worker_pool = nullptr;
 
 class ExecutionScope final {
 public:
@@ -28,6 +31,9 @@ private:
 };
 
 [[nodiscard]] inline bool executing_pool(const void* pool) noexcept {
+    if (current_worker_pool == pool) {
+        return true;
+    }
     for (auto* frame = current_execution_frame; frame != nullptr; frame = frame->previous) {
         if (frame->pool == pool) {
             return true;

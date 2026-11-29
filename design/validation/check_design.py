@@ -93,13 +93,13 @@ void design_hook(const char* name) { if (active_hook) active_hook(name); }
     parking = fragments["worker-loop"].split(
         "Task* ThreadPool::block_on_eventcount", 1)[1]
     parking = "Task* block_on_eventcount" + parking
-    # The parking fixture carries only the caller's stop flag and notifier.
+    # The parking fixture carries the closed gate, pending count and notifier.
     # It uses the exact extracted block_on_eventcount body; no full pool stub.
     fixture = """
 struct WorkerCtx { std::size_t index; };
 struct ParkingFixture {
-    std::atomic<bool> stopping_{false};
-    std::atomic<std::uint64_t> in_flight_submitters_{0}, pending_{0};
+    static constexpr auto kGateClosed = std::uint64_t{1} << 63;
+    std::atomic<std::uint64_t> gate_state_{0}, pending_{0};
     EventCount evc_;
     explicit ParkingFixture(std::size_t n) : evc_(n) {}
     Task* full_scan(WorkerCtx&) noexcept { return nullptr; }
@@ -213,7 +213,7 @@ int main() {
     }
     {
         ParkingFixture pool(1); WorkerCtx ctx{0};
-        pool.stopping_.store(true); pool.evc_.notify_all();
+        pool.gate_state_.fetch_or(ParkingFixture::kGateClosed); pool.evc_.notify_all();
         // Registration starts after shutdown's final notification.
         assert(!pool.block_on_eventcount(ctx));
         assert(pool.evc_.waiters_.load() == 0);
@@ -223,7 +223,7 @@ int main() {
         ParkingFixture pool(1); WorkerCtx ctx{0};
         active_hook = [&](const char* tag) {
             if (std::string_view(tag) == "event_before_wait") {
-                pool.stopping_.store(true); pool.evc_.notify_all();
+                pool.gate_state_.fetch_or(ParkingFixture::kGateClosed); pool.evc_.notify_all();
             }
         };
         assert(!pool.block_on_eventcount(ctx)); active_hook = {};
@@ -317,10 +317,10 @@ int main() {
         ParkingFixture pool(4); std::vector<std::thread> workers;
         for(std::size_t i=0;i<4;++i) workers.emplace_back([&,i] {
             WorkerCtx ctx{i};
-            while(!pool.stopping_.load()) pool.block_on_eventcount(ctx);
+            while(pool.gate_state_.load() != ParkingFixture::kGateClosed) pool.block_on_eventcount(ctx);
         });
         for(int i=0;i<1000;++i) { pool.evc_.notify_all(); std::this_thread::yield(); }
-        pool.stopping_.store(true); pool.evc_.notify_all();
+        pool.gate_state_.fetch_or(ParkingFixture::kGateClosed); pool.evc_.notify_all();
         for(auto& worker:workers) worker.join();
         assert(pool.evc_.waiters_.load()==0);
         passed("GenericConcurrentNotifyAndShutdown");

@@ -6,6 +6,10 @@
 #include <array>
 #include <cstring>
 
+#if !defined(MAGPIE_EXPECT_BUILD_TYPE)
+#define MAGPIE_EXPECT_BUILD_TYPE MAGPIE_BUILD_TYPE
+#endif
+
 int main() {
     static_assert(__cplusplus >= 202002L, "magpie consumers require C++20");
 
@@ -21,19 +25,20 @@ int main() {
         std::strcmp(info.version, MAGPIE_BUILD_VERSION) != 0 ||
         std::strcmp(info.platform, MAGPIE_BUILD_PLATFORM) != 0 ||
         std::strcmp(info.compiler, MAGPIE_BUILD_COMPILER) != 0 ||
-        std::strcmp(info.build_type, MAGPIE_BUILD_TYPE) != 0 ||
+        std::strcmp(info.build_type, MAGPIE_EXPECT_BUILD_TYPE) != 0 ||
         info.cache_line_size != MAGPIE_CACHE_LINE) {
         return 1;
     }
 
     magpie::ThreadPoolOptions options;
     options.worker_count = 1;
+    options.max_pending_tasks = 4;
     magpie::ThreadPool pool(options);
     auto result = pool.submit_async([] { return 7; });
     pool.submit([] {});
     pool.drain();
     pool.shutdown();
-    if (result.get() != 7) {
+    if (result.get() != 7 || pool.stats().task_slots_used != 0 || !pool.stats().stopping) {
         return 2;
     }
 

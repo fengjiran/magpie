@@ -1,13 +1,15 @@
 # magpie 实施步骤与里程碑
 
 - 日期：2026-11-05（当前修订，历史里程碑日期保留）。
-- 状态：**M0 待 Linux CI；M1 mutex 底座已通过本机验证、待平台/测试收口；M2 工程与本机开发冻结/同日重跑已完成、待物理 Linux 完整验收；M3/M4 候选及本机验证已完成、正式门禁待关闭；M5 EventCount 已通过 macOS generic 回归与 Linux（WSL2）原生 futex 门禁并标记完成，证据见 M5 记录；M6 进行中，gate 2/7 开放、gate 4 本轮低载精确 p99 未通过，2026-11-05 修复记录见 M6-review-fixes，详见 [M6 milestone](../docs/milestones/M6.md)；M7 未开始**。
+- 状态：M0 待 Linux CI。M1–M4 的平台及正式门禁以各自记录为准。M5 已通过 Linux WSL2 的原生 futex 门禁。M6 的 gate 2、4、7 仍待验收。M7 已具备安装消费和长时测试入口，发布验收待完成。[M6 milestone](../docs/milestones/M6.md) · [工业审计后续](../docs/milestones/M6-industrial-followup-2026-11-29.md)
 - 范围：实施当前审核修订版线程池，形成正确性证据、冻结基线和首版交付。M1 尚无 Linux pthread backend 原生验收；完整证据见 [M1 milestone](../docs/milestones/M1.md)。
 - 上位约束：[主设计](magpie设计方案.md)、[逐项修复对照](review-fixes-2026-10-03.md)、[测试计划](test-plan.md)、[benchmark 计划](benchmark-plan.md)。
 
 2026-10-04：M1–M3 审核中的 async ownership/type-contract 和 smoke 资格问题已修复；修复后 mutex 开发冻结与同日 replay 已完成，证据见 [审核修复记录](../docs/milestones/M1-M3-review-fixes.md)。旧冻结及性能数据作为历史证据保留，正式平台门禁仍待关闭。
 
 2026-11-29：AetherMind 0.3 的同步分片池作为独立入口交付。实现、平台证据和下游验收范围见 [同步分片池验证记录](../docs/milestones/AetherMind-shard-pool.md)。
+
+2026-11-29 审核后修复了晚到拒绝阻塞关停、worker 的 TLS 清理调用同池控制导致自锁、本地续链推迟全局工作三项问题。[M6 审核修复证据](../docs/milestones/M6-audit-fixes-2026-11-29.md)
 
 ## 1. 实施目标与顺序
 

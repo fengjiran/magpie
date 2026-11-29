@@ -34,4 +34,4 @@ const auto status = pool.run_shards(results.size(),
 
 调用方借出上下文直至返回。`noexcept` 回调在可独立写入的分片存储中保留结果，退出前完成对本轮数据的访问。Magpie 预分配槽，派发无 Task 包装、队列入队或 future 共享状态分配。AetherMind 可按 `shard` 索引读取 tile ranges，写入自己的状态码和 scratch，汇合后按其规则处理错误或数值回退。
 
-同一池只接受一轮。开放派发时，重叠调用和回调再入返回 `Busy`，Runtime 可在自己的再入分支沿用串行 RunTiles 协议。`shutdown()` 关闭派发，等待已接受轮次汇合，再通知并 join 所有 worker。对有效参数，派发关闭后的调用返回 `Stopped`。本池回调调用 `shutdown()` 会抛 `std::logic_error`，在本池回调中析构会终止进程。池的 lifetime 由调用方保护，析构前所有外部成员调用均须返回。
+同一池只接受一轮。开放派发时，重叠调用和回调再入返回 `Busy`，Runtime 可在自己的再入分支沿用串行 RunTiles 协议。`shutdown()` 关闭派发，等待已接受轮次汇合，再通知并 join 所有 worker。对有效参数，派发关闭后的调用返回 `Stopped`。本池回调及本池 worker 的线程局部对象析构中调用 `shutdown()` 会抛 `std::logic_error`。在这些上下文中析构池会终止进程。池的 lifetime 由调用方保护，析构前所有外部成员调用均须返回。

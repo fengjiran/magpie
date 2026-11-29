@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -294,6 +295,7 @@ TEST(ThreadPool, RejectionPoliciesCallerRuns) {
     auto result = pool.submit_async([] { return 23; });
     EXPECT_EQ(result.get(), 23);
     EXPECT_EQ(pool.stats().rejected, 1U);
+    EXPECT_EQ(pool.stats().rejected_queue_full, 0U);
     EXPECT_EQ(pool.stats().inline_completed, 1U);
 
     release.count_down();
@@ -302,6 +304,7 @@ TEST(ThreadPool, RejectionPoliciesCallerRuns) {
 
 TEST(ThreadPool, RejectionRollbackNotifies) {
     auto options = one_worker_options(magpie::RejectionPolicy::Abort);
+    options.max_pending_tasks = 32;
     magpie::ThreadPool pool(options);
     std::latch started(1);
     std::latch release(1);
@@ -316,16 +319,20 @@ TEST(ThreadPool, RejectionRollbackNotifies) {
     }
     EXPECT_TRUE(destructor_guarded.load(std::memory_order_relaxed));
     EXPECT_EQ(pool.stats().pending, 17U);
+    EXPECT_EQ(pool.stats().task_slots_used, 17U);
+    EXPECT_EQ(pool.stats().rejected_queue_full, 1U);
 
     release.count_down();
     pool.drain();
     const auto stats = pool.stats();
     EXPECT_EQ(stats.pending, 0U);
+    EXPECT_EQ(stats.task_slots_used, 0U);
     EXPECT_EQ(stats.submitted, stats.completed + stats.discarded);
 }
 
 TEST(ThreadPool, DiscardedFutureBrokenPromise) {
     auto options = one_worker_options(magpie::RejectionPolicy::DiscardOldest);
+    options.max_pending_tasks = 32;
     magpie::ThreadPool pool(options);
     std::latch started(1);
     std::latch release(1);
@@ -349,6 +356,7 @@ TEST(ThreadPool, DiscardedFutureBrokenPromise) {
     }
     EXPECT_EQ(pool.stats().rejected, 1U);
     EXPECT_EQ(pool.stats().discarded, 1U);
+    EXPECT_EQ(pool.stats().task_slots_used, 17U);
 
     release.count_down();
     pool.drain();
@@ -356,6 +364,7 @@ TEST(ThreadPool, DiscardedFutureBrokenPromise) {
     const auto stats = pool.stats();
     EXPECT_EQ(stats.submitted, stats.completed + stats.discarded);
     EXPECT_EQ(stats.pending, 0U);
+    EXPECT_EQ(stats.task_slots_used, 0U);
 }
 
 TEST(ThreadPool, SubmitAfterShutdownReportsReason) {
@@ -367,6 +376,178 @@ TEST(ThreadPool, SubmitAfterShutdownReportsReason) {
     } catch (const magpie::QueueFullError& error) {
         EXPECT_EQ(error.reason, magpie::QueueFullReason::ShuttingDown);
     }
+    EXPECT_TRUE(pool.stats().stopping);
+    EXPECT_EQ(pool.stats().rejected_shutdown, 1U);
+}
+
+TEST(ThreadPool, TaskLimitRejectsBeforeWrappingAndCountsCallableRetirement) {
+    std::latch constructing{1}, finish_construction{1}, retiring{1}, finish_retirement{1};
+    std::atomic<unsigned> moves{0}, finished{0};
+    const magpie::test::Watchdog watchdog([&] {
+        std::fprintf(stderr, "task limit moves=%u completed bodies=%u\n", moves.load(), finished.load());
+    });
+    auto options = one_worker_options();
+    options.max_pending_tasks = 1;
+    magpie::ThreadPool pool(options);
+    struct Capture {
+        std::latch& constructing;
+        std::latch& finish_construction;
+        std::latch& retiring;
+        std::latch& finish_retirement;
+        std::atomic<unsigned>& moves;
+        std::atomic<unsigned>& finished;
+        bool owned = false;
+
+        Capture(std::latch& start, std::latch& ready, std::latch& retire, std::latch& release,
+                std::atomic<unsigned>& count, std::atomic<unsigned>& executed) noexcept
+            : constructing(start), finish_construction(ready), retiring(retire),
+              finish_retirement(release), moves(count), finished(executed) {}
+        Capture(Capture&& source) noexcept
+            : constructing(source.constructing), finish_construction(source.finish_construction),
+              retiring(source.retiring), finish_retirement(source.finish_retirement),
+              moves(source.moves), finished(source.finished), owned(++moves == 1) {
+            if (owned) {
+                constructing.count_down();
+                finish_construction.wait();
+            }
+        }
+        ~Capture() {
+            if (owned) {
+                retiring.count_down();
+                finish_retirement.wait();
+            }
+        }
+        void operator()() noexcept { ++finished; }
+    } capture(constructing, finish_construction, retiring, finish_retirement, moves, finished);
+    std::thread first([&] { pool.submit(std::move(capture)); });
+    constructing.wait();
+    EXPECT_EQ(pool.stats().task_slots_used, 1U);
+    EXPECT_EQ(pool.stats().pending, 0U);
+    const auto reject_async = [&] {
+        try {
+            (void)pool.submit_async(std::move(capture));
+            ADD_FAILURE() << "task limit did not reject the submission";
+        } catch (const magpie::QueueFullError& error) {
+            EXPECT_EQ(error.reason, magpie::QueueFullReason::TaskLimit);
+        }
+    };
+    reject_async();
+    finish_construction.count_down();
+    first.join();
+    retiring.wait();
+    EXPECT_EQ(pool.stats().task_slots_used, 1U);
+    EXPECT_EQ(pool.stats().pending, 1U);
+    reject_async();
+    EXPECT_EQ(moves.load(), 1U);
+    finish_retirement.count_down();
+    pool.drain();
+
+    EXPECT_EQ(pool.submit_async([] { return 17; }).get(), 17);
+    pool.drain();
+    EXPECT_EQ(pool.stats().task_slots_used, 0U);
+    EXPECT_EQ(pool.stats().rejected_task_limit, 2U);
+    EXPECT_EQ(pool.stats().rejected, 2U);
+    pool.shutdown();
+    EXPECT_THROW(pool.submit(std::move(capture)), magpie::QueueFullError);
+    EXPECT_EQ(pool.stats().rejected_shutdown, 1U);
+    EXPECT_EQ(moves.load(), 1U);
+}
+
+TEST(ThreadPool, TaskLimitReturnsSlotWhenWrapperConstructionThrows) {
+    auto options = one_worker_options();
+    options.max_pending_tasks = 1;
+    magpie::ThreadPool pool(options);
+    struct Throws {
+        Throws() = default;
+        Throws(Throws&&) { throw std::runtime_error("capture construction failed"); }
+        void operator()() noexcept {}
+    };
+    EXPECT_THROW(pool.submit(Throws{}), std::runtime_error);
+    EXPECT_THROW((void)pool.submit_async(Throws{}), std::runtime_error);
+    EXPECT_EQ(pool.stats().task_slots_used, 0U);
+    EXPECT_EQ(pool.stats().submitted, 0U);
+    EXPECT_EQ(pool.stats().rejected, 0U);
+    pool.submit([] {});
+    pool.drain();
+    EXPECT_EQ(pool.stats().completed, 1U);
+}
+
+TEST(ThreadPool, ShutdownLetsReservedButUnadmittedTaskRollBack) {
+    std::latch constructing{1}, finish_construction{1};
+    std::atomic<bool> rejected{false};
+    const magpie::test::Watchdog watchdog([&] {
+        std::fprintf(stderr, "submit rejected after construction=%d\n", rejected.load());
+    });
+    auto options = one_worker_options();
+    options.max_pending_tasks = 1;
+    magpie::ThreadPool pool(options);
+    struct Capture {
+        std::latch& constructing;
+        std::latch& finish;
+        Capture(std::latch& start, std::latch& release) noexcept : constructing(start), finish(release) {}
+        Capture(Capture&& source) noexcept : constructing(source.constructing), finish(source.finish) {
+            constructing.count_down();
+            finish.wait();
+        }
+        void operator()() noexcept {}
+    };
+    std::thread submitter([&] {
+        try {
+            pool.submit(Capture(constructing, finish_construction));
+        } catch (const magpie::QueueFullError& error) {
+            rejected = error.reason == magpie::QueueFullReason::ShuttingDown;
+        }
+    });
+    constructing.wait();
+    pool.shutdown();
+    const auto closing = pool.stats();
+    EXPECT_EQ(closing.in_flight_submissions, 0U);
+    EXPECT_EQ(closing.pending, 0U);
+    EXPECT_EQ(closing.task_slots_used, 1U);
+    finish_construction.count_down();
+    submitter.join();
+    EXPECT_TRUE(rejected.load());
+    EXPECT_EQ(pool.stats().task_slots_used, 0U);
+    EXPECT_EQ(pool.stats().rejected_shutdown, 1U);
+    EXPECT_EQ(pool.stats().submitted, 0U);
+}
+
+TEST(ThreadPool, ShutdownReturnsWhileLateRejectedCaptureIsRetiring) {
+    struct Capture {
+        std::latch* entered;
+        std::latch& release;
+
+        Capture(std::latch& entered, std::latch& release) noexcept : entered(&entered), release(release) {}
+        Capture(Capture&& other) noexcept : entered(std::exchange(other.entered, nullptr)), release(other.release) {}
+        ~Capture() {
+            if (entered != nullptr) {
+                entered->count_down();
+                release.wait();
+            }
+        }
+        void operator()() const noexcept {}
+    };
+    std::latch retiring{1}, release{1};
+    std::atomic<bool> rejected{false};
+    magpie::ThreadPool pool(one_worker_options());
+    const magpie::test::Watchdog watchdog([&] {
+        std::fprintf(stderr, "late rejection cleanup returned=%d\n", rejected.load());
+    });
+    pool.shutdown();
+    std::thread submitter([&] {
+        try {
+            pool.submit(Capture(retiring, release));
+        } catch (const magpie::QueueFullError& error) {
+            rejected = error.reason == magpie::QueueFullReason::ShuttingDown;
+        }
+    });
+    retiring.wait();
+    pool.shutdown();
+    EXPECT_EQ(pool.stats().pending, 0U);
+    EXPECT_EQ(pool.stats().rejected, 1U);
+    release.count_down();
+    submitter.join();
+    EXPECT_TRUE(rejected.load());
 }
 
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
@@ -499,6 +680,40 @@ TEST(ThreadPool, WorkerControlGuard) {
     pool.drain();
     EXPECT_TRUE(guarded.load(std::memory_order_relaxed));
     pool.shutdown();
+}
+
+TEST(ThreadPool, WorkerThreadLocalDestructorHasControlGuard) {
+    std::atomic<unsigned> guarded{0};
+    std::latch cleanup_completed{1};
+    const magpie::test::Watchdog watchdog([&] {
+        std::fprintf(stderr, "worker cleanup guarded=%u\n", guarded.load());
+    });
+    magpie::ThreadPool pool(one_worker_options());
+    pool.submit([&] {
+        struct Cleanup {
+            magpie::ThreadPool& pool;
+            std::atomic<unsigned>& guarded;
+            std::latch& completed;
+
+            ~Cleanup() {
+                try {
+                    pool.shutdown();
+                } catch (const std::logic_error&) {
+                    ++guarded;
+                }
+                try {
+                    pool.drain();
+                } catch (const std::logic_error&) {
+                    ++guarded;
+                }
+                completed.count_down();
+            }
+        };
+        static thread_local Cleanup cleanup{pool, guarded, cleanup_completed};
+    });
+    pool.shutdown();
+    cleanup_completed.wait();
+    EXPECT_EQ(guarded.load(), 2U);
 }
 
 TEST(ThreadPool, WorkerSubmitsChild) {
