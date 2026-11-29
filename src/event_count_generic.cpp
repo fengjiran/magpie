@@ -1,4 +1,4 @@
-#include "event_count.hpp"
+#include "event_count.h"
 
 namespace magpie::detail {
 void EventCount::backend_wait(std::size_t i) noexcept {

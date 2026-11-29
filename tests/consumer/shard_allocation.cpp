@@ -1,5 +1,5 @@
-#include "magpie/shard_pool.hpp"
-#include "../support/watchdog.hpp"
+#include "magpie/shard_pool.h"
+#include "../support/watchdog.h"
 
 #include <array>
 #include <atomic>

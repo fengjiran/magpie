@@ -3,14 +3,14 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <magpie/build_config.hpp>
+#include <magpie/build_config.h>
 #include <memory>
 #if !MAGPIE_EVENTCOUNT_USE_FUTEX
 #include <condition_variable>
 #include <mutex>
 #endif
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
-#include <magpie/detail/event_count_test_hooks.hpp>
+#include <magpie/detail/event_count_test_hooks.h>
 #endif
 
 namespace magpie::detail {

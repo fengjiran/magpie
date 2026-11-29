@@ -1,10 +1,10 @@
-#include "../support/watchdog.hpp"
-#include <magpie/build_config.hpp>
-#include <magpie/thread_pool.hpp>
+#include "../support/watchdog.h"
+#include <magpie/build_config.h>
+#include <magpie/thread_pool.h>
 #include <string_view>
 
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
-#include <magpie/detail/test_hooks.hpp>
+#include <magpie/detail/test_hooks.h>
 #endif
 
 #include <gtest/gtest.h>

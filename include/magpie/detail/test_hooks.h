@@ -4,7 +4,7 @@
 #error "magpie test hooks are available only in test-enabled builds"
 #endif
 
-#include "magpie/export.hpp"
+#include "magpie/export.h"
 
 #include <cstddef>
 #include <cstdint>

@@ -1,4 +1,4 @@
-#include "worker_thread.hpp"
+#include "worker_thread.h"
 
 #include <cstdio>
 #include <exception>

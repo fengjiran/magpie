@@ -1,5 +1,5 @@
-#include "../../src/worker_budget.hpp"
-#include <magpie/thread_pool.hpp>
+#include "../../src/worker_budget.h"
+#include <magpie/thread_pool.h>
 
 #include <gtest/gtest.h>
 #include <sched.h>

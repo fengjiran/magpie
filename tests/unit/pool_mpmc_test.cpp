@@ -1,8 +1,8 @@
-#include <magpie/thread_pool.hpp>
-#include <magpie/detail/test_hooks.hpp>
-#include <magpie/build_config.hpp>
+#include <magpie/thread_pool.h>
+#include <magpie/detail/test_hooks.h>
+#include <magpie/build_config.h>
 #include <gtest/gtest.h>
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 
 #include <atomic>
 #include <cstdio>

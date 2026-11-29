@@ -1,4 +1,4 @@
-#include "harness.hpp"
+#include "harness.h"
 
 #include <cstdlib>
 #include <exception>

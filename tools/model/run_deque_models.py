@@ -15,7 +15,7 @@ def main():
     version=subprocess.run([args.genmc,'--version'],capture_output=True,text=True,check=True).stdout
     if 'GenMC v0.17.0 ' not in version or 'LLVM 19.1.7' not in version:
         raise RuntimeError('requires pinned GenMC0.17.0/LLVM19.1.7: '+version)
-    sources=[ROOT/'tools/model/deque/core.c',ROOT/'tools/model/deque/owner_pops.c',ROOT/'include/magpie/chase_lev_deque.hpp',Path(__file__).resolve()]
+    sources=[ROOT/'tools/model/deque/core.c',ROOT/'tools/model/deque/owner_pops.c',ROOT/'include/magpie/chase_lev_deque.h',Path(__file__).resolve()]
     report={'version':version,'memory_model':'RC11','scope':'C11 signed-index/atomic-slot projection; bounded safety, not C++ wrapper/liveness proof','source_sha256':{str(s.relative_to(ROOT)):hashlib.sha256(s.read_bytes()).hexdigest() for s in sources},'runs':[],'result':'running'}
     cases=[('core',sources[0],[],False),('two-thieves',sources[0],['-DTWO_THIEVES'],False),('last-item',sources[0],['-DSINGLE'],False),('bad-restore',sources[0],['-DSINGLE','-DBAD_RESTORE'],True),('owner-pops',sources[1],[],False),('old-batch',sources[1],['-DOLD_BATCH'],True)]
     try:

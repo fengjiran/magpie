@@ -1,6 +1,6 @@
-#include <magpie/thread_pool.hpp>
+#include <magpie/thread_pool.h>
 
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 
 #include <atomic>
 #include <chrono>

@@ -1,27 +1,27 @@
-#include "magpie/build_config.hpp"
-#include "magpie/thread_pool.hpp"
+#include "magpie/build_config.h"
+#include "magpie/thread_pool.h"
 
-#include "execution_scope.hpp"
+#include "execution_scope.h"
 
-#include "worker_thread.hpp"
-#include "worker_budget.hpp"
+#include "worker_thread.h"
+#include "worker_budget.h"
 #if defined(MAGPIE_USE_EVENT_COUNT)
-#include "event_count.hpp"
-#include "spin_wait.hpp"
+#include "event_count.h"
+#include "spin_wait.h"
 #endif
 
 #if defined(MAGPIE_USE_MPMC)
-#include "magpie/mpmc_queue.hpp"
+#include "magpie/mpmc_queue.h"
 #endif
 
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
-#include "magpie/detail/test_hooks.hpp"
+#include "magpie/detail/test_hooks.h"
 #endif
 
 #include <algorithm>
 #include <array>
 #if defined(MAGPIE_USE_WORK_STEALING)
-#include "magpie/chase_lev_deque.hpp"
+#include "magpie/chase_lev_deque.h"
 #endif
 #include <atomic>
 #include <condition_variable>

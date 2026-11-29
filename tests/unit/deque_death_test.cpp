@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include <limits>
-#include <magpie/chase_lev_deque.hpp>
-#include <magpie/thread_pool.hpp>
+#include <magpie/chase_lev_deque.h>
+#include <magpie/thread_pool.h>
 
 namespace {
 struct Item : magpie::Task {

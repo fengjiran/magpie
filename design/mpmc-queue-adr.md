@@ -14,7 +14,7 @@ MPMCQueue<T> 存储 T，池实例化 MPMCQueue<Task*>。enqueue(T)、dequeue(T&)
 
 ## 2. 协议与骨架
 
-主设计 §7.2.1 定义协议；当前 production 实现为 `include/magpie/mpmc_queue.hpp`，测试与 C11 模型按该协议验证。Slot* 在重试循环外声明，break 后仍可访问。
+主设计 §7.2.1 定义协议；当前 production 实现为 `include/magpie/mpmc_queue.h`，测试与 C11 模型按该协议验证。Slot* 在重试循环外声明，break 后仍可访问。
 
 | 阶段 | 条件/操作 |
 |---|---|

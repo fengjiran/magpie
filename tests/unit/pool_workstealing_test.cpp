@@ -1,13 +1,13 @@
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
 #include <gtest/gtest.h>
 #include <latch>
-#include <magpie/build_config.hpp>
-#include <magpie/detail/test_hooks.hpp>
-#include <magpie/thread_pool.hpp>
+#include <magpie/build_config.h>
+#include <magpie/detail/test_hooks.h>
+#include <magpie/thread_pool.h>
 #include <memory>
 #include <string>
 #include <thread>

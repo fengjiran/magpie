@@ -1,5 +1,5 @@
-#include "../support/watchdog.hpp"
-#include "event_count.hpp"
+#include "../support/watchdog.h"
+#include "event_count.h"
 #include <atomic>
 #include <gtest/gtest.h>
 #include <latch>

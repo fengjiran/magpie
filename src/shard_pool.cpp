@@ -1,8 +1,8 @@
-#include "magpie/shard_pool.hpp"
+#include "magpie/shard_pool.h"
 
-#include "execution_scope.hpp"
-#include "magpie/build_config.hpp"
-#include "worker_thread.hpp"
+#include "execution_scope.h"
+#include "magpie/build_config.h"
+#include "worker_thread.h"
 
 #include <atomic>
 #include <cstdint>

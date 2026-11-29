@@ -1,6 +1,6 @@
-#include "../support/watchdog.hpp"
-#include <magpie/build_config.hpp>
-#include <magpie/thread_pool.hpp>
+#include "../support/watchdog.h"
+#include <magpie/build_config.h>
+#include <magpie/thread_pool.h>
 
 #include <gtest/gtest.h>
 

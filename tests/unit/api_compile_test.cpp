@@ -1,4 +1,4 @@
-#include <magpie/thread_pool.hpp>
+#include <magpie/thread_pool.h>
 
 #include <gtest/gtest.h>
 

@@ -1,6 +1,6 @@
 # 同步分片池
 
-`magpie::ShardPool` 提供固定参与线程和同步汇合，公开头为 `<magpie/shard_pool.hpp>`。AetherMind Runtime 可以用它承接 `RunTiles`，并用 `ThreadPool` 测量普通任务提交和工作窃取的对照结果。
+`magpie::ShardPool` 提供固定参与线程和同步汇合，公开头为 `<magpie/shard_pool.h>`。AetherMind Runtime 可以用它承接 `RunTiles`，并用 `ThreadPool` 测量普通任务提交和工作窃取的对照结果。
 
 ## 构造与就绪
 
@@ -12,7 +12,7 @@
 ## 派发与汇合
 
 ```cpp
-#include <magpie/shard_pool.hpp>
+#include <magpie/shard_pool.h>
 
 #include <array>
 

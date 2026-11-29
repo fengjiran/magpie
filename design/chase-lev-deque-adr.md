@@ -88,4 +88,4 @@ top/bottom 用 int64_t；产生超出范围索引前必须执行 release 也有�
 
 ## 7. M4 实施状态
 
-生产原语见 `include/magpie/chase_lev_deque.hpp`，池层转投/接收/通知见 `src/thread_pool.cpp`。本机三变体、R1/R2、slot reuse、容量16/1024、历史 oracle、百万唯一ID与RC11正反模型已执行；具体命令和边界见 [M4 milestone](../docs/milestones/M4.md)。原语模型使用容量2/8，不覆盖整个 C++ wrapper/索引上限/平台ABI；上限另用实际 Release/UBSan测试。M4仍为编译候选，不关闭Linux/ARM64正式门禁，也不放宽内存序。
+生产原语见 `include/magpie/chase_lev_deque.h`，池层转投/接收/通知见 `src/thread_pool.cpp`。本机三变体、R1/R2、slot reuse、容量16/1024、历史 oracle、百万唯一ID与RC11正反模型已执行；具体命令和边界见 [M4 milestone](../docs/milestones/M4.md)。原语模型使用容量2/8，不覆盖整个 C++ wrapper/索引上限/平台ABI；上限另用实际 Release/UBSan测试。M4仍为编译候选，不关闭Linux/ARM64正式门禁，也不放宽内存序。

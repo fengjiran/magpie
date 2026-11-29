@@ -1,4 +1,4 @@
-#include "event_count.hpp"
+#include "event_count.h"
 #include <gtest/gtest.h>
 #include <limits>
 using E = magpie::detail::EventCount;

@@ -1,8 +1,8 @@
-#include "magpie/shard_pool.hpp"
-#include "../support/watchdog.hpp"
+#include "magpie/shard_pool.h"
+#include "../support/watchdog.h"
 
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
-#include "magpie/detail/test_hooks.hpp"
+#include "magpie/detail/test_hooks.h"
 #endif
 
 #include <gtest/gtest.h>

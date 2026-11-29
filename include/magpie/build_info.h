@@ -2,7 +2,7 @@
 
 #include <cstddef>
 
-#include <magpie/export.hpp>
+#include <magpie/export.h>
 
 namespace magpie {
 

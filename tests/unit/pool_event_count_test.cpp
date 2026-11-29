@@ -1,11 +1,11 @@
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <gtest/gtest.h>
 #include <latch>
-#include <magpie/detail/test_hooks.hpp>
-#include <magpie/thread_pool.hpp>
+#include <magpie/detail/test_hooks.h>
+#include <magpie/thread_pool.h>
 #include <thread>
 
 // 标定形态下测试 target 由 CMake 传入映射宏；未传入时使用主设计 §16.2 默认。
@@ -22,8 +22,10 @@ struct State {
     std::atomic<std::uint64_t> epoch{0}, registered{0}, pending{0}, exits{0};
     static void point(P p, std::size_t, void* context) noexcept {
         auto& s = *static_cast<State*>(context);
-        if (p == P::WorkerExit)
+        if (p == P::WorkerExit) {
             ++s.exits;
+            s.exits.notify_all();
+        }
         if (p == s.pause_point && !s.used.exchange(true)) {
             s.reached.count_down();
             s.release.wait();
@@ -68,9 +70,11 @@ void stop_race(P point) {
         pool.shutdown();
         state.release.count_down();
         pool.drain();
+        // Finish the worker's exit snapshot before the destructor repeats shutdown.
+        state.exits.wait(0);
+        EXPECT_EQ(state.registered.load(), 0U);
+        EXPECT_EQ(state.exits.load(), 1U);
     }
-    EXPECT_EQ(state.registered.load(), 0U);
-    EXPECT_EQ(state.exits.load(), 1U);
 }
 } // namespace
 TEST(PoolEventCount, ShutdownBeforeRegistration) { stop_race(P::BeforeEventPrepare); }

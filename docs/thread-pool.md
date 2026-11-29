@@ -3,7 +3,7 @@
 `ThreadPool` 默认使用固定数量的 worker 和全局有界 FIFO mutex ring。M1 建立公共语义基线，M3/M4 提供 MPMC 和 Chase-Lev 候选，M5 提供 EventCount 及退避候选。候选须显式构建选择，公共所有权与生命周期契约沿用基线。
 
 ```cpp
-#include <magpie/thread_pool.hpp>
+#include <magpie/thread_pool.h>
 
 magpie::ThreadPoolOptions options;
 options.worker_count = 4;

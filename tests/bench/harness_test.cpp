@@ -1,4 +1,4 @@
-#include "../../bench/harness.hpp"
+#include "../../bench/harness.h"
 
 #include <gtest/gtest.h>
 

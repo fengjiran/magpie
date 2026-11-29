@@ -1,6 +1,6 @@
 #pragma once
 
-#include "magpie/export.hpp"
+#include "magpie/export.h"
 
 #include <cstddef>
 #include <memory>

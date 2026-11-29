@@ -13,7 +13,7 @@ python3 scripts/run_ctest.py --build-dir build/release-mpmc --mode stress
 
 ## 原语与所有权
 
-`<magpie/mpmc_queue.hpp>` 的 `MPMCQueue<T>` 存 T，要求 trivially copyable、默认/拷贝构造及赋值不抛；池实例化 `MPMCQueue<Task*>`。`enqueue(T)`、`dequeue(T&)` 和 `dequeue_bulk(T*,limit)` 使用值类型，bulk 每项独立 CAS。构造接受已规范化的 2 的幂容量≥2，池层容量仍≥16并向上取整；按实际 Slot byte size 校验。初版要求64位、原生 lock-free size_t atomic，指针载荷不得为空。
+`<magpie/mpmc_queue.h>` 的 `MPMCQueue<T>` 存 T，要求 trivially copyable、默认/拷贝构造及赋值不抛；池实例化 `MPMCQueue<Task*>`。`enqueue(T)`、`dequeue(T&)` 和 `dequeue_bulk(T*,limit)` 使用值类型，bulk 每项独立 CAS。构造接受已规范化的 2 的幂容量≥2，池层容量仍≥16并向上取整；按实际 Slot byte size 校验。初版要求64位、原生 lock-free size_t atomic，指针载荷不得为空。
 
 position CAS 只认领 ticket；seq acquire/release 传递普通 data 的访问权。只有成功认领对应位置的线程读写槽载荷，claim 之后生产路径没有分配、回调或可抛操作。配置错误抛异常，索引上限在 Release fail-fast；物理槽反复复用，整数索引不回绕。head/tail 按 `MAGPIE_CACHE_LINE` 配置对齐，不宣称已测得硬件 cache line。
 

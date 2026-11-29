@@ -1,4 +1,4 @@
-#include "worker_budget.hpp"
+#include "worker_budget.h"
 
 #include <algorithm>
 #include <thread>

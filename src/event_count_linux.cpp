@@ -1,4 +1,4 @@
-#include "event_count.hpp"
+#include "event_count.h"
 #include <cerrno>
 #include <linux/futex.h>
 #include <sys/syscall.h>

@@ -6,11 +6,11 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
-#include <magpie/build_config.hpp>
+#include <magpie/build_config.h>
 #include <memory>
 #include <stdexcept>
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
-#include <magpie/detail/deque_test_hooks.hpp>
+#include <magpie/detail/deque_test_hooks.h>
 #endif
 
 namespace magpie {

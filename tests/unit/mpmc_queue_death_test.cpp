@@ -1,4 +1,4 @@
-#include <magpie/mpmc_queue.hpp>
+#include <magpie/mpmc_queue.h>
 #include <gtest/gtest.h>
 #include <limits>
 

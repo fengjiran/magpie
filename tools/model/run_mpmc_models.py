@@ -22,7 +22,7 @@ def main():
     metadata = {'result':'running','version':version,'memory_model':'RC11',
         'scope':'capacity 2; two producers, one/two consumers, three tickets; C11 projection, not C++ wrapper or liveness proof',
         'source_sha256':{str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in
-            (SOURCE, ROOT/'include/magpie/mpmc_queue.hpp', Path(__file__).resolve())}, 'runs':[]}
+            (SOURCE, ROOT/'include/magpie/mpmc_queue.h', Path(__file__).resolve())}, 'runs':[]}
     try:
         for name, flags in [('positive',[]), ('two-consumers',['-DTWO_CONSUMERS']), ('broken-publication',['-DBROKEN_PUBLICATION'])]:
             graph = args.output_dir / (name+'.dot')

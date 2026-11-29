@@ -1,6 +1,6 @@
-#include <magpie/mpmc_queue.hpp>
+#include <magpie/mpmc_queue.h>
 #include <gtest/gtest.h>
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 
 #include <array>
 #include <atomic>

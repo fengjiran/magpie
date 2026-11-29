@@ -44,6 +44,8 @@ cmake --install build/install --prefix "$PWD/build/magpie-prefix"
 
 下游通过 `find_package(magpie CONFIG REQUIRED)` 使用 `magpie::magpie`，配置时可将安装位置传给 `CMAKE_PREFIX_PATH`。共享库构建使用 `-DMAGPIE_BUILD_SHARED=ON`。安装包含公共头、构建配置和 CMake targets。消费者应使用同一版本的头和库重新编译。
 
+Magpie 使用 `.h` 头文件和 `.cpp` 实现文件。已有下游需要更新公共头的引用，如 `#include <magpie/thread_pool.h>` 和 `#include <magpie/shard_pool.h>`。
+
 ## ThreadPool 使用
 
 API 示例、拒绝策略、future 异常、同步关闭禁令、统计口径和 M1 限制见 [`docs/thread-pool.md`](docs/thread-pool.md)。

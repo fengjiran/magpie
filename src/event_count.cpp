@@ -1,4 +1,4 @@
-#include "event_count.hpp"
+#include "event_count.h"
 #include <cstdio>
 #include <exception>
 #include <limits>

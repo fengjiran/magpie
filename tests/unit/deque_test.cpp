@@ -1,11 +1,11 @@
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 #include <array>
 #include <atomic>
 #include <deque>
 #include <gtest/gtest.h>
 #include <latch>
-#include <magpie/chase_lev_deque.hpp>
-#include <magpie/thread_pool.hpp>
+#include <magpie/chase_lev_deque.h>
+#include <magpie/thread_pool.h>
 #include <memory>
 #include <thread>
 #include <vector>

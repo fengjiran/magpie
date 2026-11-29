@@ -1,5 +1,5 @@
-#include "harness.hpp"
-#include <magpie/mpmc_queue.hpp>
+#include "harness.h"
+#include <magpie/mpmc_queue.h>
 
 #include <algorithm>
 #include <atomic>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <magpie/build_config.hpp>
+#include <magpie/build_config.h>
 
 #include <atomic>
 #include <array>
@@ -14,7 +14,7 @@
 #include <type_traits>
 
 #if defined(MAGPIE_ENABLE_TEST_HOOKS)
-#include <magpie/detail/mpmc_test_hooks.hpp>
+#include <magpie/detail/mpmc_test_hooks.h>
 #endif
 
 namespace magpie {

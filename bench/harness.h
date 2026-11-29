@@ -1,6 +1,6 @@
 #pragma once
 
-#include <magpie/thread_pool.hpp>
+#include <magpie/thread_pool.h>
 
 #include <array>
 #include <chrono>

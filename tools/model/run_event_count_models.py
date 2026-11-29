@@ -15,7 +15,7 @@ def main():
     version=subprocess.run([args.genmc,'--version'],capture_output=True,text=True,check=True).stdout
     if 'GenMC v0.17.0 ' not in version or 'LLVM 19.1.7' not in version:
         raise RuntimeError('requires pinned GenMC0.17.0/LLVM19.1.7: '+version)
-    sources=[ROOT/'tools/model/event_count/core.c',ROOT/'tools/model/event_count/separate_words.c',ROOT/'tools/model/event_count/closing.c',ROOT/'tools/model/event_count/gate_wait.c',ROOT/'src/event_count.hpp',ROOT/'src/event_count.cpp',ROOT/'src/event_count_generic.cpp',ROOT/'src/event_count_linux.cpp',ROOT/'src/thread_pool.cpp',Path(__file__).resolve()]
+    sources=[ROOT/'tools/model/event_count/core.c',ROOT/'tools/model/event_count/separate_words.c',ROOT/'tools/model/event_count/closing.c',ROOT/'tools/model/event_count/gate_wait.c',ROOT/'src/event_count.h',ROOT/'src/event_count.cpp',ROOT/'src/event_count_generic.cpp',ROOT/'src/event_count_linux.cpp',ROOT/'src/thread_pool.cpp',Path(__file__).resolve()]
     for source in sources:
         (args.output_dir/(source.name+".source")).write_bytes(source.read_bytes())
     report={'version':version,'memory_model':'RC11','scope':'C11 SC EventCount plus abstract atomic compare-park/wake; bounded safety, not native syscall or full liveness proof','source_sha256':{str(s.relative_to(ROOT)):hashlib.sha256(s.read_bytes()).hexdigest() for s in sources},'runs':[],'result':'running'}

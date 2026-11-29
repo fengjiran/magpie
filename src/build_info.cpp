@@ -1,5 +1,5 @@
-#include <magpie/build_info.hpp>
-#include <magpie/build_config.hpp>
+#include <magpie/build_info.h>
+#include <magpie/build_config.h>
 
 static_assert(MAGPIE_CACHE_LINE >= alignof(std::max_align_t));
 static_assert((MAGPIE_CACHE_LINE & (MAGPIE_CACHE_LINE - 1)) == 0);

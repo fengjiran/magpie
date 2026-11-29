@@ -1,7 +1,7 @@
-#include "harness.hpp"
+#include "harness.h"
 
-#include <magpie/build_info.hpp>
-#include <magpie/mpmc_queue.hpp>
+#include <magpie/build_info.h>
+#include <magpie/mpmc_queue.h>
 
 #include <algorithm>
 #include <cmath>

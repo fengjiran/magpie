@@ -82,8 +82,8 @@ set(MAGPIE_COMPILER_DESCRIPTION "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_V
 set(MAGPIE_SANITIZER_DESCRIPTION "${MAGPIE_SANITIZER}")
 set(MAGPIE_CACHE_LINE_VALUE "${MAGPIE_CACHE_LINE}")
 configure_file(
-    cmake/build_config.hpp.in
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/magpie/build_config.hpp"
+    cmake/build_config.h.in
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/magpie/build_config.h"
     @ONLY
 )
 
@@ -186,8 +186,8 @@ install(TARGETS magpie magpie_sanitizers EXPORT magpieTargets
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(DIRECTORY include/magpie DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    FILES_MATCHING PATTERN "*.hpp" PATTERN "detail" EXCLUDE)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/magpie/build_config.hpp"
+    FILES_MATCHING PATTERN "*.h" PATTERN "detail" EXCLUDE)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/magpie/build_config.h"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/magpie")
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/magpie")
 install(EXPORT magpieTargets NAMESPACE magpie:: DESTINATION "${_magpie_package_dir}")

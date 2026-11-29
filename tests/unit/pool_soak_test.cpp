@@ -1,7 +1,7 @@
-#include "../support/watchdog.hpp"
+#include "../support/watchdog.h"
 
-#include <magpie/shard_pool.hpp>
-#include <magpie/thread_pool.hpp>
+#include <magpie/shard_pool.h>
+#include <magpie/thread_pool.h>
 
 #include <gtest/gtest.h>
 

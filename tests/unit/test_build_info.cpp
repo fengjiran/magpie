@@ -1,5 +1,5 @@
-#include <magpie/build_config.hpp>
-#include <magpie/build_info.hpp>
+#include <magpie/build_config.h>
+#include <magpie/build_info.h>
 
 #include <gtest/gtest.h>
 
